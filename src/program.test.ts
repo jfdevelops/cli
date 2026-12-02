@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createProgram, type ProgramDependencies } from './program.js';
@@ -79,14 +80,9 @@ describe('create command', () => {
         return 'site';
       }
 
-      if (question.kind === 'confirm') {
-
-        return false;
-      }
-
       if (question.kind === 'multiselect') {
 
-        return [];
+        return 'cancel';
       }
 
       return question.initialValue ?? question.choices[0]?.value ?? '';
@@ -101,41 +97,82 @@ describe('create command', () => {
     expect(existsSync(destination)).toBe(false);
   });
 
-  it('refuses to run without a terminal when --yes is omitted', async () => {
-    const { prompter } = createScriptedPrompter(() => 'cancel');
-    const { output, error } = await runProgram(['create', 'site'], { createPrompter: () => prompter, isInteractive: () => false });
-
-    expect(output).toContain('jfdevelops create is interactive; pass --yes with flags, or run it in a terminal.');
-    expect(error).toMatchObject({ exitCode: 1 });
-  });
-
-  it('requires --kind when running with --yes', async () => {
-    const { prompter } = createScriptedPrompter(() => 'cancel');
-    const { output, error } = await runProgram(['create', 'site', '--yes'], { createPrompter: () => prompter, isInteractive: () => false });
-
-    expect(output).toContain('Missing --kind. Use app or library.');
-    expect(error).toMatchObject({ exitCode: 1 });
-  });
-});
-
-describe('create skills command', () => {
-  it('routes create skills separately from create and requires a terminal', async () => {
+  it('answers by defaults without a terminal and names the flag a question needs', async () => {
+    const fixture = await createFixture({});
     const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
-    const { output, error } = await runProgram(['create', 'skills', '--package', '@acme/forms'], { createPrompter: () => prompter, isInteractive: () => false });
 
-    expect(output).toContain('jfdevelops create skills is interactive; run it in a terminal.');
-    expect(error).toMatchObject({ exitCode: 1 });
+    fixtures.push(fixture);
+
+    await runProgram(['create', join(fixture.root, 'site')], { createPrompter: () => prompter, isInteractive: () => false });
+
+    expect(transcript.find((line) => line.startsWith('error:'))).toContain('Pass --kind <app|library>');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('answers by defaults with --yes even in a terminal', async () => {
+    const fixture = await createFixture({});
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not ask');
+    });
+
+    fixtures.push(fixture);
+
+    await runProgram(['create', join(fixture.root, 'site'), '--yes'], { createPrompter: () => prompter, isInteractive: () => true });
+
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(transcript.find((line) => line.startsWith('error:'))).toContain('Pass --kind <app|library>');
+  });
+
+  it('rejects an invalid flag value before starting', async () => {
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+    const kind = await runProgram(['create', 'site', '--kind', 'tool'], { createPrompter: () => prompter, isInteractive: () => true });
+
+    expect(kind.output).toContain('Unknown kind: tool. Use one of: app, library.');
     expect(transcript).toEqual([]);
   });
 });
 
-describe('init command', () => {
-  it('refuses to run without a terminal when --yes is omitted', async () => {
-    const { prompter } = createScriptedPrompter(() => 'cancel');
-    const { output, error } = await runProgram(['init'], { createPrompter: () => prompter, isInteractive: () => false });
+describe('create skills command', () => {
+  it('applies --yes to create skills wherever it is given', async () => {
+    const fixture = await createFixture({ 'package.json': { name: '@acme/forms', version: '1.0.0' } });
 
-    expect(output).toContain('jfdevelops init is interactive; pass --yes with flags, or run it in a terminal.');
-    expect(error).toMatchObject({ exitCode: 1 });
+    fixtures.push(fixture);
+
+    for (const args of [['create', 'skills', '--yes'], ['create', '--yes', 'skills']]) {
+      const { prompter, transcript } = createScriptedPrompter(() => {
+        throw new Error('Must not ask');
+      });
+
+      await runProgram([...args, '--directory', fixture.root], { createPrompter: () => prompter, isInteractive: () => true });
+      expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    }
+  });
+
+  it('routes create skills separately from create and runs it without a terminal', async () => {
+    const fixture = await createFixture({ 'package.json': { name: 'app', private: true } });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    fixtures.push(fixture);
+
+    await runProgram(['create', 'skills', '--package', '@acme/forms', '--directory', fixture.root], { createPrompter: () => prompter, isInteractive: () => false });
+
+    expect(transcript[0]).toBe('intro: jfdevelops create skills');
+    expect(transcript).toContain(`error: No package named @acme/forms in ${fixture.root}.`);
+    expect(process.exitCode).toBe(1);
+  });
+});
+
+describe('init command', () => {
+  it('runs init without a terminal and without --yes', async () => {
+    const fixture = await createFixture({ 'package.json': { name: 'site', private: true, packageManager: 'npm@10.0.0', dependencies: { next: '15.0.0' } } });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    fixtures.push(fixture);
+
+    await runProgram(['init', fixture.root, '--targets', '.=library'], { createPrompter: () => prompter, isInteractive: () => false, installDependency: async () => undefined });
+
+    expect(transcript.at(-1)).toBe('outro: Project initialized.');
+    expect(await readFile(join(fixture.root, 'jfdevelops.json'), 'utf8')).toContain('"kind": "library"');
   });
 
   it('runs init non-interactively with --yes', async () => {
@@ -158,7 +195,7 @@ describe('init command', () => {
 
   it('runs init in the given directory', async () => {
     const fixture = await createFixture({ 'package.json': { name: 'site', private: true, packageManager: 'npm@10.0.0', dependencies: { next: '15.0.0' } } });
-    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'multiselect' ? [] : true));
+    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'multiselect' ? [] : ''));
 
     fixtures.push(fixture);
 
@@ -172,7 +209,7 @@ describe('init command', () => {
 
   it('sets a failing exit code when init fails', async () => {
     const fixture = await createFixture({});
-    const { prompter } = createScriptedPrompter(() => true);
+    const { prompter } = createScriptedPrompter(() => '');
 
     fixtures.push(fixture);
 
@@ -214,7 +251,34 @@ describe('skills command', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('lists additions without a terminal but requires one to add', async () => {
+  it('applies add options given before the subcommand', async () => {
+    const projectRoot = await createConfiguredProject();
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not ask');
+    });
+
+    await runProgram(['add', '--yes', '--directory', projectRoot, 'skill', 'jf-git'], { createPrompter: () => prompter, isInteractive: () => true });
+
+    expect(transcript).toContain('intro: jfdevelops add skill');
+    expect(transcript.some((line) => line.includes(projectRoot) || line.startsWith('outro:') || line.startsWith('error:'))).toBe(true);
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+  });
+
+  it('rejects --list when something is added', async () => {
+    const projectRoot = await createConfiguredProject();
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    for (const args of [['add', '--list', 'skill', 'jf-git'], ['add', 'skill', 'jf-git', '--list']]) {
+      const { output, error } = await runProgram([...args, '--directory', projectRoot], { createPrompter: () => prompter, isInteractive: () => false });
+
+      expect(output).toContain('--list does not apply to add skill, which changes files.');
+      expect(error).toMatchObject({ exitCode: 1 });
+    }
+
+    expect(transcript).toEqual([]);
+  });
+
+  it('lists and adds without a terminal', async () => {
     const projectRoot = await createConfiguredProject();
     const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
     const dependencies = { createPrompter: () => prompter, isInteractive: () => false };
@@ -224,19 +288,47 @@ describe('skills command', () => {
     expect(transcript[0]).toBe('intro: jfdevelops add --list');
     expect(transcript.some((line) => line.startsWith('note [Available additions]'))).toBe(true);
 
-    const { output, error } = await runProgram(['add', 'skill', 'jf-git', '--directory', projectRoot], dependencies);
+    await runProgram(['add', 'skill', 'jf-git', '--directory', projectRoot], dependencies);
 
-    expect(output).toContain('jfdevelops add is interactive; run it in a terminal, or use add --list.');
-    expect(error).toMatchObject({ exitCode: 1 });
+    expect(transcript).toContain('intro: jfdevelops add skill');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
   });
 
-  it('routes sync and refuses to run it without a terminal', async () => {
+  it('rejects --check on skills commands that change files', async () => {
     const projectRoot = await createConfiguredProject();
-    const { prompter } = createScriptedPrompter(() => 'cancel');
-    const { output, error } = await runProgram(['skills', 'sync', projectRoot], { createPrompter: () => prompter, isInteractive: () => false });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+    const { output, error } = await runProgram(['skills', 'sync', projectRoot, '--check'], { createPrompter: () => prompter, isInteractive: () => false });
 
-    expect(output).toContain('jfdevelops skills sync is interactive; run it in a terminal.');
+    expect(output).toContain('--check does not apply to skills sync, which changes files.');
     expect(error).toMatchObject({ exitCode: 1 });
+    expect(transcript).toEqual([]);
+  });
+
+  it.each([
+    [['skills', 'sync'], []],
+    [['skills', 'update'], ['--directory']],
+    [['update'], []],
+  ])('accepts --remove-missing on %j', async (command, directoryFlag) => {
+    const fixture = await createFixture({ 'package.json': { name: 'bare' } });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    fixtures.push(fixture);
+
+    const { error } = await runProgram([...command, '--remove-missing', ...directoryFlag, fixture.root], { createPrompter: () => prompter, isInteractive: () => false });
+
+    expect(error).toBeUndefined();
+    expect(transcript).toContain('error: No jfdevelops.json found. Run jfdevelops init first.');
+  });
+
+  it('routes sync and runs it without a terminal', async () => {
+    const projectRoot = await createConfiguredProject();
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    await runProgram(['skills', 'sync', projectRoot], { createPrompter: () => prompter, isInteractive: () => false });
+
+    expect(transcript[0]).toBe('intro: jfdevelops skills sync');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(process.exitCode).toBeUndefined();
   });
 });
 
@@ -267,7 +359,7 @@ describe('skills outdated command', () => {
 
     fixtures.push(fixture);
 
-    const { prompter } = createScriptedPrompter(() => false);
+    const { prompter } = createScriptedPrompter(() => 'cancel');
 
     await runProgram(['skills', 'outdated', fixture.root], {
       createPrompter: () => prompter,
@@ -282,7 +374,7 @@ describe('skills outdated command', () => {
 describe('update command', () => {
   it('routes selected names and the project directory to the update flow', async () => {
     const fixture = await createFixture({ 'package.json': { name: 'bare' } });
-    const { prompter, transcript } = createScriptedPrompter(() => true);
+    const { prompter, transcript } = createScriptedPrompter(() => '');
 
     fixtures.push(fixture);
     await runProgram(['skills', 'update', 'jf-git', '--directory', fixture.root], { createPrompter: () => prompter, isInteractive: () => true });
@@ -291,10 +383,15 @@ describe('update command', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('requires an interactive terminal before updating packages', async () => {
-    const { output, error } = await runProgram(['update'], { createPrompter: () => createScriptedPrompter(() => true).prompter, isInteractive: () => false });
+  it('runs update without a terminal', async () => {
+    const fixture = await createFixture({ 'package.json': { name: 'bare' } });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
 
-    expect(output).toContain('jfdevelops update is interactive');
-    expect(error).toMatchObject({ exitCode: 1 });
+    fixtures.push(fixture);
+    await runProgram(['update', fixture.root], { createPrompter: () => prompter, isInteractive: () => false });
+
+    expect(transcript[0]).toBe('intro: jfdevelops update');
+    expect(transcript).toContain('error: No jfdevelops.json found. Run jfdevelops init first.');
+    expect(process.exitCode).toBe(1);
   });
 });

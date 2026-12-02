@@ -1,16 +1,18 @@
-import { PromptCancelledError, type Prompter } from './prompter.js';
+import { answerWithDefaults } from './defaults.js';
+import type { Prompter } from './prompter.js';
 
-function unsupported(kind: string): never {
-  throw new Error(`Cannot ${kind} without a terminal. Pass flags for every choice, or run the command interactively.`);
+function unreachable(): never {
+  throw new Error('Questions are answered by their defaults without a terminal.');
 }
 
 /**
- * Writes progress to stdout/stderr for non-interactive runs. Interactive methods throw so a missing
- * flag surfaces as a clear failure instead of hanging.
+ * Writes progress to stdout/stderr for runs without a terminal and answers every question with its
+ * default, so a missing flag surfaces as a clear failure instead of hanging.
  */
 export function createLoggingPrompter(): Prompter {
 
-  return {
+  return answerWithDefaults({
+    isInteractive: false,
     intro: (title) => {
       console.log(title);
     },
@@ -35,11 +37,8 @@ export function createLoggingPrompter(): Prompter {
     error: (message) => {
       console.error(message);
     },
-    text: async () => unsupported('prompt for text'),
-    select: async () => unsupported('prompt for a selection'),
-    multiselect: async () => unsupported('prompt for selections'),
-    confirm: async () => {
-      throw new PromptCancelledError('Cannot confirm without --yes.');
-    },
-  };
+    text: async () => unreachable(),
+    select: async () => unreachable(),
+    multiselect: async () => unreachable(),
+  });
 }

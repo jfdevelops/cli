@@ -37,11 +37,6 @@ describe('agent discovery adapters', () => {
         return [];
       }
 
-      if (question.kind === 'confirm') {
-
-        return true;
-      }
-
       if (question.kind === 'text') {
 
         return question.defaultValue ?? '';

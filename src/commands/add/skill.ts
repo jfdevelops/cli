@@ -1,3 +1,4 @@
+import type { ConflictResolution } from '../../plan/apply.js';
 import type { Prompter } from '../../prompts/prompter.js';
 import type { CatalogSkill } from '../../skills/catalog.js';
 import type { ProjectAdditions } from './additions.js';
@@ -9,25 +10,48 @@ function describeSource(skill: CatalogSkill) {
   return `${skill.source.package}@${skill.source.version} · ${scopes}`;
 }
 
-// Picks the source for a skill name, asking when several packages or versions provide it.
-export async function chooseSource(candidates: CatalogSkill[], prompter: Prompter) {
-  const [only] = candidates;
+function getSourceKey(skill: CatalogSkill) {
 
-  if (only && candidates.length === 1) {
+  return `${skill.source.package}@${skill.source.version}`;
+}
+
+// Keeps the candidates from a requested `package` or `package@version`, failing when none match.
+function filterBySource(candidates: CatalogSkill[], source: string) {
+  const matches = candidates.filter((candidate) => candidate.source.package === source || getSourceKey(candidate) === source);
+
+  if (matches.length === 0) {
+    throw new Error(`${candidates[0]?.name} is not provided by ${source}. Available: ${candidates.map((candidate) => getSourceKey(candidate)).join(', ')}.`);
+  }
+
+  return matches;
+}
+
+/**
+ * Picks the source for a skill name, using the requested source when given and asking only when several packages or
+ * versions still provide it. `flag` names how to answer without asking, when the command has a way.
+ */
+export async function chooseSource(candidates: CatalogSkill[], prompter: Prompter, source?: string, flag?: string) {
+  const matches = source ? filterBySource(candidates, source) : candidates;
+  const [only] = matches;
+
+  if (only && matches.length === 1) {
 
     return only;
   }
 
   const key = await prompter.select({
-    message: `${candidates[0]?.name} is provided by more than one package or version. Which should be installed?`,
-    choices: candidates.map((candidate) => ({ value: `${candidate.source.package}@${candidate.source.version}`, label: describeSource(candidate) })),
+    message: `${matches[0]?.name} is provided by more than one package or version. Which should be installed?`,
+    choices: matches.map((candidate) => ({ value: getSourceKey(candidate), label: describeSource(candidate) })),
+    ...(flag ? { flag } : {}),
   });
 
-  return candidates.find((candidate) => `${candidate.source.package}@${candidate.source.version}` === key);
+  return matches.find((candidate) => getSourceKey(candidate) === key);
 }
 
+type AddSkillOptions = { source?: string; conflicts?: ConflictResolution };
+
 /** Enables one skill from an installed package without revisiting the rest of the setup. */
-export async function addSkill(additions: ProjectAdditions, name: string, prompter: Prompter): Promise<AddStatus> {
+export async function addSkill(additions: ProjectAdditions, name: string, prompter: Prompter, { source: requestedSource, conflicts }: AddSkillOptions = {}): Promise<AddStatus> {
   if (additions.config.skills.some((skill) => skill.name === name)) {
     prompter.outro(`${name} is already enabled. Run jfdevelops skills sync to update it.`);
 
@@ -42,8 +66,8 @@ export async function addSkill(additions: ProjectAdditions, name: string, prompt
     throw new Error(`No installed package provides a skill named ${name}.${available.length > 0 ? ` Available: ${available.join(', ')}.` : ''}`);
   }
 
-  const source = await chooseSource(candidates, prompter);
-  const status = await applyAdditions(additions, { skills: source ? [source] : [] }, prompter);
+  const source = await chooseSource(candidates, prompter, requestedSource, '--source <package[@version]>');
+  const status = await applyAdditions(additions, { skills: source ? [source] : [] }, prompter, conflicts);
 
   if (status === 'complete') {
     prompter.outro(`Enabled ${name}.`);
@@ -62,11 +86,12 @@ export async function chooseSkills(additions: ProjectAdditions, prompter: Prompt
 
       return { value: name, label: name, hint: candidates.length === 1 && candidates[0] ? describeSource(candidates[0]) : `${candidates.length} sources` };
     }),
+    flag: 'a skill name: jfdevelops add skill <name>',
   });
   const selected: CatalogSkill[] = [];
 
   for (const name of selectedNames) {
-    const source = await chooseSource(additions.skills.filter((skill) => skill.name === name), prompter);
+    const source = await chooseSource(additions.skills.filter((skill) => skill.name === name), prompter, undefined, 'jfdevelops add skill <name> --source <package[@version]>');
 
     if (source) {
       selected.push(source);

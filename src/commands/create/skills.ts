@@ -8,9 +8,10 @@ import { createRegistrationEdit, createSkillDocument } from '../../authoring/reg
 import { isInsideDirectory } from '../../files/containment.js';
 import { detectProject, type ProjectDetection } from '../../detect/project.js';
 import { createChangePlan, type FileEdit } from '../../plan/create.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import { skillNameSchema, type PackageSkillEntry } from '../../skills/metadata.js';
-import { confirmAndApply } from '../confirm-and-apply.js';
+import { previewAndApply } from '../preview-and-apply.js';
 
 export type CreateSkillsOptions = {
   directory: string;
@@ -19,8 +20,15 @@ export type CreateSkillsOptions = {
   packageName?: string;
   // Skill directory to register or scaffold, relative to `directory`.
   skillPath?: string;
+  // Name of a new skill to scaffold in skills/<name>.
+  skillName?: string;
+  // When agents should use a newly scaffolded skill.
+  description?: string;
+  conflicts?: ConflictResolution;
   listPackedFiles?: PackedFileLister;
 };
+
+type SkillAnswers = Pick<CreateSkillsOptions, 'skillName' | 'description'>;
 
 export type CreateSkillsStatus = 'complete' | 'incomplete' | 'unchanged' | 'cancelled' | 'failed';
 
@@ -54,6 +62,7 @@ async function choosePackage(project: ProjectDetection, packageName: string | un
   const path = await prompter.select({
     message: 'Which package owns the skills?',
     choices: libraries.map((target) => ({ value: target.path, label: target.name, hint: target.path })),
+    flag: '--package <name>',
   });
 
   return libraries.find((target) => target.path === path) ?? only;
@@ -64,50 +73,83 @@ async function isOccupied(path: string) {
   return existsSync(path) && (await readdir(path)).length > 0;
 }
 
-// Asks until the name is valid and not used by a registered, selected, or existing skill directory.
-async function askSkillName(inspection: LibraryPackageInspection, packageRoot: string, register: PackageSkillEntry[], prompter: Prompter): Promise<string> {
-  const name = (await prompter.text({ message: 'Skill name', placeholder: 'build-forms' })).trim();
-
+function findNameProblem(name: string, taken: boolean) {
   if (!skillNameSchema.safeParse(name).success) {
-    prompter.warn('Use a lowercase kebab-case name of at most 64 characters.');
 
-    return askSkillName(inspection, packageRoot, register, prompter);
+    return 'Use a lowercase kebab-case name of at most 64 characters.';
+  }
+
+  return taken ? `${name} is already used by an existing skill.` : undefined;
+}
+
+const scaffoldMessage = 'Name a new skill to scaffold (Enter to skip)';
+
+/**
+ * Takes the requested name, or asks for one until it is valid and not used by a registered, selected, or existing skill
+ * directory. An empty answer scaffolds nothing, which is also the default without a terminal.
+ */
+async function chooseSkillName(
+  inspection: LibraryPackageInspection,
+  packageRoot: string,
+  register: PackageSkillEntry[],
+  prompter: Prompter,
+  requested: string | undefined,
+): Promise<string | undefined> {
+  const name = (requested ?? (await prompter.text({ message: scaffoldMessage, defaultValue: '', placeholder: 'build-forms', flag: '--name <skill-name>' }))).trim();
+
+  if (name === '' && requested === undefined) {
+
+    return undefined;
   }
 
   const isTaken =
     [...inspection.registrations, ...register].some((entry) => entry.name === name) || (await isOccupied(join(packageRoot, 'skills', name)));
+  const problem = findNameProblem(name, isTaken);
 
-  if (isTaken) {
-    prompter.warn(`${name} is already used by an existing skill.`);
+  if (problem === undefined) {
 
-    return askSkillName(inspection, packageRoot, register, prompter);
+    return name;
   }
 
-  return name;
-}
-
-async function askDescription(prompter: Prompter): Promise<string> {
-  const description = (await prompter.text({ message: 'Describe when an agent should use this skill', placeholder: 'Build forms with validation and accessible errors.' })).trim();
-
-  if (description.length === 0 || description.length > 1024) {
-    prompter.warn('Enter a description of 1 to 1024 characters.');
-
-    return askDescription(prompter);
+  if (requested !== undefined) {
+    throw new Error(`--name ${requested}: ${problem}`);
   }
 
-  return description;
+  prompter.warn(problem);
+
+  return chooseSkillName(inspection, packageRoot, register, prompter, undefined);
 }
 
-async function scaffoldSkill(packageRoot: string, path: string, name: string, prompter: Prompter) {
+async function chooseDescription(prompter: Prompter, requested: string | undefined): Promise<string> {
+  const description = (
+    requested ??
+    (await prompter.text({ message: 'Describe when an agent should use this skill', placeholder: 'Build forms with validation and accessible errors.', flag: '--description <text>' }))
+  ).trim();
+
+  if (description.length > 0 && description.length <= 1024) {
+
+    return description;
+  }
+
+  if (requested !== undefined) {
+    throw new Error('--description must be 1 to 1024 characters.');
+  }
+
+  prompter.warn('Enter a description of 1 to 1024 characters.');
+
+  return chooseDescription(prompter, undefined);
+}
+
+async function scaffoldSkill(packageRoot: string, path: string, name: string, prompter: Prompter, description: string | undefined) {
   if (await isOccupied(join(packageRoot, path))) {
     throw new Error(`${path} already exists and is not empty.`);
   }
 
-  return { path, content: createSkillDocument(name, await askDescription(prompter)) };
+  return { path, content: createSkillDocument(name, await chooseDescription(prompter, description)) };
 }
 
 // Registers or scaffolds the skill at an explicit path inside the package.
-async function authorAtPath(inspection: LibraryPackageInspection, packageRoot: string, skillPath: string, prompter: Prompter): Promise<Authoring> {
+async function authorAtPath(inspection: LibraryPackageInspection, packageRoot: string, skillPath: string, prompter: Prompter, answers: SkillAnswers): Promise<Authoring> {
   const relativePath = relative(packageRoot, skillPath).split(sep).join('/');
   const path = `./${relativePath}`;
 
@@ -143,11 +185,15 @@ async function authorAtPath(inspection: LibraryPackageInspection, packageRoot: s
     throw new Error(`The directory name ${name} is not a valid skill name; use lowercase kebab-case.`);
   }
 
-  return { register: [{ name, path }], scaffold: await scaffoldSkill(packageRoot, relativePath, name, prompter) };
+  if (answers.skillName !== undefined && answers.skillName !== name) {
+    throw new Error(`--name ${answers.skillName} does not match the skill directory ${relativePath}; a skill is named after its directory.`);
+  }
+
+  return { register: [{ name, path }], scaffold: await scaffoldSkill(packageRoot, relativePath, name, prompter, answers.description) };
 }
 
-// Offers unregistered skills for registration, then optionally scaffolds a new one.
-async function authorInteractively(inspection: LibraryPackageInspection, packageRoot: string, prompter: Prompter): Promise<Authoring> {
+/** Offers unregistered skills for registration, then scaffolds the skill named by --name or the answer, if any. */
+async function authorInPackage(inspection: LibraryPackageInspection, packageRoot: string, prompter: Prompter, answers: SkillAnswers): Promise<Authoring> {
   const valid = inspection.unregistered.flatMap((skill) => ('name' in skill ? [skill] : []));
   const registeredNames = new Set(inspection.registrations.map((entry) => entry.name));
   const repeatedNames = new Set(valid.map((skill) => skill.name).filter((name, index, names) => names.indexOf(name) !== index || registeredNames.has(name)));
@@ -170,15 +216,16 @@ async function authorInteractively(inspection: LibraryPackageInspection, package
         });
   const register = registrable.filter((skill) => paths.includes(skill.path)).map((skill) => ({ name: skill.name, path: skill.path }));
 
-  if (!(await prompter.confirm({ message: 'Scaffold a new skill?', initialValue: register.length === 0 }))) {
+  const name = await chooseSkillName(inspection, packageRoot, register, prompter, answers.skillName);
+
+  if (name === undefined) {
 
     return { register };
   }
 
-  const name = await askSkillName(inspection, packageRoot, register, prompter);
   const path = `skills/${name}`;
 
-  return { register: [...register, { name, path: `./${path}` }], scaffold: await scaffoldSkill(packageRoot, path, name, prompter) };
+  return { register: [...register, { name, path: `./${path}` }], scaffold: await scaffoldSkill(packageRoot, path, name, prompter, answers.description) };
 }
 
 // A relative --path may be written from the current directory or from the chosen package's root.
@@ -217,9 +264,13 @@ async function authorSkills(options: CreateSkillsOptions): Promise<CreateSkillsS
     }
   }
 
+  const answers = {
+    ...(options.skillName !== undefined ? { skillName: options.skillName } : {}),
+    ...(options.description !== undefined ? { description: options.description } : {}),
+  };
   const authoring = options.skillPath
-    ? await authorAtPath(inspection, packageRoot, resolveSkillPath(directory, packageRoot, options.skillPath), prompter)
-    : await authorInteractively(inspection, packageRoot, prompter);
+    ? await authorAtPath(inspection, packageRoot, resolveSkillPath(directory, packageRoot, options.skillPath), prompter, answers)
+    : await authorInPackage(inspection, packageRoot, prompter, answers);
   const edits: FileEdit[] = [
     ...(authoring.scaffold ? [{ path: toProjectPath(target.path, `${authoring.scaffold.path}/SKILL.md`), transform: createOnly(authoring.scaffold.content) }] : []),
     ...(authoring.register.length > 0 ? [createRegistrationEdit(toProjectPath(target.path, 'package.json'), authoring.register)] : []),
@@ -227,7 +278,7 @@ async function authorSkills(options: CreateSkillsOptions): Promise<CreateSkillsS
   const plan = await createChangePlan({ projectRoot: project.root, files: [], edits, owners: [] });
 
   if (plan.hasChanges) {
-    const result = await confirmAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged: false });
+    const result = await previewAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged: false, ...(options.conflicts ? { conflicts: options.conflicts } : {}) });
 
     if (!result.isComplete) {
       prompter.outro('Finished with errors. Run create skills again to retry.');

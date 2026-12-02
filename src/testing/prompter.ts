@@ -3,11 +3,10 @@ import { PromptCancelledError, type Choice, type Prompter } from '../prompts/pro
 export type Question =
   | { kind: 'text'; message: string; defaultValue: string | undefined; placeholder: string | undefined }
   | { kind: 'select'; message: string; choices: Choice<string>[]; initialValue: string | undefined }
-  | { kind: 'multiselect'; message: string; choices: Choice<string>[]; initialValues: string[] | undefined }
-  | { kind: 'confirm'; message: string; initialValue: boolean | undefined };
+  | { kind: 'multiselect'; message: string; choices: Choice<string>[]; initialValues: string[] | undefined };
 
 // Returning `cancel` simulates the user cancelling the prompt.
-export type Respond = (question: Question) => string | string[] | boolean | 'cancel';
+export type Respond = (question: Question) => string | string[] | 'cancel';
 
 /**
  * Prompter double that answers through a callback and records every message and question in order,
@@ -36,6 +35,7 @@ export function createScriptedPrompter(respond: Respond) {
   }
 
   const prompter: Prompter = {
+    isInteractive: true,
     intro: record('intro'),
     outro: record('outro'),
     cancel: record('cancel'),
@@ -50,7 +50,6 @@ export function createScriptedPrompter(respond: Respond) {
       ask({ kind: 'select', message, choices, initialValue }) as Value,
     multiselect: async <Value extends string>({ message, choices, initialValues }: { message: string; choices: Choice<Value>[]; initialValues?: Value[] }) =>
       ask({ kind: 'multiselect', message, choices, initialValues }) as Value[],
-    confirm: async ({ message, initialValue }) => ask({ kind: 'confirm', message, initialValue }) as boolean,
   };
 
   return { prompter, transcript };

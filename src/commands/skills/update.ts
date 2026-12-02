@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { readPackageManifest } from '../../detect/manifest.js';
 import { describePackageInstall, installPackage, isExactVersion, type PackageInstaller } from '../../dependencies/install.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import { openSharedSkillsFromMain, sharedSkillsPackageName, type OpenSharedSkills } from '../../skills/shared.js';
 import { loadConfiguredProject } from './inspect.js';
@@ -12,6 +13,8 @@ type UpdateOptions = {
   skillNames?: string[];
   installPackage?: PackageInstaller;
   openSharedSkills?: OpenSharedSkills;
+  conflicts?: ConflictResolution;
+  isRemovingMissing?: boolean;
 };
 
 // Refresh source packages first, then use the normal managed-file review for the selected copies.
@@ -19,6 +22,8 @@ export async function runSkillsUpdate({
   directory,
   prompter,
   skillNames,
+  conflicts,
+  isRemovingMissing = false,
   installPackage: install = installPackage,
   openSharedSkills = openSharedSkillsFromMain,
 }: UpdateOptions): Promise<SkillsSyncStatus> {
@@ -85,10 +90,6 @@ export async function runSkillsUpdate({
         prompter.note(installs.map((options) => `${options.directory}: ${describePackageInstall(options.packageManager, options.packageName, options.isDevelopment, options.isWorkspaceRoot, options.isExact)}`).join('\n'), 'Update skill source packages');
         prompter.info('Updating a source package updates all of its code. Only the selected skill copies will be synchronized.');
 
-        if (!(await prompter.confirm({ message: 'Update these source packages to their latest published versions?', initialValue: true }))) {
-          throw new PromptCancelledError('Declined');
-        }
-
         for (const options of installs) {
           await install(options);
         }
@@ -99,6 +100,8 @@ export async function runSkillsUpdate({
         directory,
         prompter,
         ...(selectedNames ? { skillNames: selectedNames } : {}),
+        ...(conflicts ? { conflicts } : {}),
+        isRemovingMissing,
         openSharedSkills,
       });
 

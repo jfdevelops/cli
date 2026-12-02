@@ -1,10 +1,11 @@
 import { parseProjectConfig } from '../../config/read.js';
 import type { ManagedFile, ProjectConfig } from '../../config/schema.js';
 import { writeProjectConfig } from '../../config/write.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import type { CatalogSkill } from '../../skills/catalog.js';
 import { openSharedSkillsFromMain, type OpenSharedSkills } from '../../skills/shared.js';
-import { confirmAndApply } from '../confirm-and-apply.js';
+import { previewAndApply } from '../preview-and-apply.js';
 import { inspectSkills, type InspectSkillsOptions, type SkillsInspection } from './inspect.js';
 
 export type SkillsSyncStatus = 'complete' | 'incomplete' | 'unchanged' | 'cancelled' | 'failed';
@@ -27,8 +28,17 @@ function createSyncConfig(config: ProjectConfig, sources: CatalogSkill[], remove
   return { ...config, skills, managedFiles };
 }
 
-async function chooseRemovedSkills(missing: Array<{ name: string; package: string }>, prompter: Prompter) {
-  if (missing.length === 0) {
+// Removing a skill deletes files, so a run that cannot ask keeps them unless --remove-missing was passed.
+async function chooseRemovedSkills(missing: Array<{ name: string; package: string }>, prompter: Prompter, isRemovingMissing: boolean) {
+  const names = missing.map((skill) => skill.name);
+
+  if (names.length === 0 || isRemovingMissing) {
+
+    return names;
+  }
+
+  if (!prompter.isInteractive) {
+    prompter.warn(`Kept skills whose source package is no longer installed: ${names.join(', ')}. Pass --remove-missing to remove them.`);
 
     return [];
   }
@@ -36,7 +46,7 @@ async function chooseRemovedSkills(missing: Array<{ name: string; package: strin
   return prompter.multiselect({
     message: 'These skills come from packages that are no longer installed. Which should be removed?',
     choices: missing.map((skill) => ({ value: skill.name, label: skill.name, hint: skill.package })),
-    initialValues: missing.map((skill) => skill.name),
+    initialValues: names,
   });
 }
 
@@ -67,12 +77,18 @@ async function chooseVersions(inspection: SkillsInspection, prompter: Prompter) 
   return selectedVersions;
 }
 
-async function syncSkills(
-  directory: string,
-  prompter: Prompter,
-  skillNames?: string[],
-  openSharedSkills?: InspectSkillsOptions['openSharedSkills'],
-): Promise<SkillsSyncStatus> {
+type SkillsSyncOptions = {
+  directory: string;
+  prompter: Prompter;
+  skillNames?: string[];
+  openSharedSkills?: InspectSkillsOptions['openSharedSkills'];
+  // Applied to every locally edited copy instead of asking about each.
+  conflicts?: ConflictResolution;
+  // Removes every skill whose source package is gone instead of asking.
+  isRemovingMissing?: boolean;
+};
+
+async function syncSkills({ directory, prompter, skillNames, openSharedSkills, conflicts, isRemovingMissing = false }: SkillsSyncOptions): Promise<SkillsSyncStatus> {
   const inspectOptions = {
     ...(skillNames ? { skillNames } : { includeRequiredShared: true }),
     ...(openSharedSkills ? { openSharedSkills } : {}),
@@ -93,7 +109,7 @@ async function syncSkills(
     prompter.warn(`${problem.package}: ${problem.message}`);
   }
 
-  const removedSkills = await chooseRemovedSkills(initial.statuses.filter((status) => status.state === 'missing-source'), prompter);
+  const removedSkills = await chooseRemovedSkills(initial.statuses.filter((status) => status.state === 'missing-source'), prompter, isRemovingMissing);
   const selectedVersions = await chooseVersions(initial, prompter);
   const hasChoices = removedSkills.length > 0 || Object.keys(selectedVersions).length > 0;
   const { project, config, sources, plan } = hasChoices
@@ -109,7 +125,7 @@ async function syncSkills(
     return 'unchanged';
   }
 
-  const result = await confirmAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged });
+  const result = await previewAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged, ...(conflicts ? { conflicts } : {}) });
 
   await writeProjectConfig(project.root, createSyncConfig(config, sources, removedSkills, result.managedFiles));
 
@@ -126,26 +142,18 @@ async function syncSkills(
 
 /**
  * Updates unchanged skill copies to the installed source versions, offers to remove skills whose
- * source package is gone, and asks before replacing or deleting locally edited copies. Nothing is
- * written before the final confirmation. Shared convention skills are refreshed from jfdevelops/skills
- * main; a full sync also installs any required skills that are not enabled yet.
+ * source package is gone, and asks before replacing or deleting locally edited copies unless a
+ * conflict policy is given. Shared convention skills are refreshed from jfdevelops/skills main; a
+ * full sync also installs any required skills that are not enabled yet.
  */
-export async function runSkillsSync({
-  directory,
-  prompter,
-  skillNames,
-  openSharedSkills,
-}: {
-  directory: string;
-  prompter: Prompter;
-  skillNames?: string[];
-  openSharedSkills?: InspectSkillsOptions['openSharedSkills'];
-}): Promise<SkillsSyncStatus> {
+export async function runSkillsSync(options: SkillsSyncOptions): Promise<SkillsSyncStatus> {
+  const { prompter } = options;
+
   prompter.intro('jfdevelops skills sync');
 
   try {
 
-    return await syncSkills(directory, prompter, skillNames, openSharedSkills);
+    return await syncSkills(options);
   } catch (error) {
     if (error instanceof PromptCancelledError) {
       prompter.cancel('Sync cancelled. No skill copies were changed.');

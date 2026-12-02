@@ -1,4 +1,3 @@
-import type { ConflictResolution } from '../plan/apply.js';
 import { agentNames, type AgentName } from '../skills/agents.js';
 
 export function parseCommaList(value: string | undefined) {
@@ -33,9 +32,23 @@ export function parseAgentsFlag(value: string | undefined): AgentName[] {
   return [...new Set(names)] as AgentName[];
 }
 
-export function parseConflictPolicy(value: string | undefined): ConflictResolution {
+/** Parses `path=kind` pairs such as `.=app,packages/ui=library` into kinds by target path. */
+export function parseTargetsFlag(value: string | undefined) {
+  const kinds = new Map<string, 'app' | 'library'>();
 
-  return parseEnumFlag('conflicts', value, ['keep', 'overwrite'] as const, 'keep');
+  for (const pair of parseCommaList(value)) {
+    const separator = pair.lastIndexOf('=');
+    const path = pair.slice(0, separator).trim().replace(/^\.\/(?=.)/, '').replace(/\/+$/, '') || '.';
+    const kind = pair.slice(separator + 1).trim();
+
+    if (separator === -1 || (kind !== 'app' && kind !== 'library')) {
+      throw new Error(`Invalid --targets entry: ${pair}. Use path=app or path=library, such as .=library in a single-package project or packages/ui=library,apps/web=app in a workspace.`);
+    }
+
+    kinds.set(path, kind);
+  }
+
+  return kinds;
 }
 
 export function parseEnumFlag<Value extends string>(label: string, value: string | undefined, allowed: readonly Value[], fallback?: Value): Value {

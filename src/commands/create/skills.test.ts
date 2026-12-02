@@ -10,6 +10,7 @@ import { runCommand } from '../../process/run.js';
 import { buildSkillCatalog } from '../../skills/catalog.js';
 import { parseSkillFrontmatter } from '../../skills/frontmatter.js';
 import { createFixture, type FixtureFiles } from '../../testing/fixture.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createScriptedPrompter, type Question, type Respond } from '../../testing/prompter.js';
 import { createSkillDocument } from '../../testing/skill-package.js';
 import { runCreateSkills, type CreateSkillsOptions } from './skills.js';
@@ -24,7 +25,7 @@ async function listFilesFromManifest(packageDirectory: string) {
   return [...new Set([...(await glob(patterns, { cwd: packageDirectory, ignore: ['node_modules/**'] })), 'package.json'])];
 }
 
-// Accepts defaults and applies changes but scaffolds nothing, unless a handler overrides the question.
+// Accepts defaults, unless a handler overrides the question.
 function answer(overrides: (question: Question) => ReturnType<Respond> | undefined = () => undefined): Respond {
 
   return (question) => {
@@ -40,11 +41,6 @@ function answer(overrides: (question: Question) => ReturnType<Respond> | undefin
       return question.initialValues ?? [];
     }
 
-    if (question.kind === 'confirm') {
-
-      return question.message === 'Apply these changes?';
-    }
-
     if (question.kind === 'text') {
 
       return question.defaultValue ?? '';
@@ -53,6 +49,8 @@ function answer(overrides: (question: Question) => ReturnType<Respond> | undefin
     return question.initialValue ?? question.choices[0]?.value ?? '';
   };
 }
+
+const scaffoldMessage = 'Name a new skill to scaffold (Enter to skip)';
 
 function scaffoldAnswers(name: string, description: string, overrides: (question: Question) => ReturnType<Respond> | undefined = () => undefined) {
 
@@ -64,12 +62,7 @@ function scaffoldAnswers(name: string, description: string, overrides: (question
       return override;
     }
 
-    if (question.message === 'Scaffold a new skill?') {
-
-      return true;
-    }
-
-    if (question.message === 'Skill name') {
+    if (question.message === scaffoldMessage) {
 
       return name;
     }
@@ -127,23 +120,27 @@ describe('runCreateSkills', () => {
     const repeat = await author(root, answer());
 
     expect(repeat.status).toBe('unchanged');
-    expect(repeat.transcript).not.toContain('? Apply these changes?');
+    expect(repeat.transcript.filter((line) => line.startsWith('?'))).toEqual([`? ${scaffoldMessage}`]);
   });
 
-  it('scaffolds and registers a new skill', async () => {
+  it('scaffolds and registers a skill named with --name', async () => {
     const root = await createProject(createLibraryFiles());
     const description = 'Validate forms: rules and messages';
-    const { status } = await author(root, scaffoldAnswers('validate-forms', description, (question) => (question.kind === 'multiselect' ? [] : undefined)));
+    const { status, transcript } = await author(root, answer((question) => (question.kind === 'multiselect' ? [] : undefined)), { skillName: 'validate-forms', description });
 
     expect(status).toBe('complete');
+    expect(transcript).not.toContain(`? ${scaffoldMessage}`);
     expect(parseSkillFrontmatter(await readFile(join(root, 'skills/validate-forms/SKILL.md'), 'utf8'))).toMatchObject({ name: 'validate-forms', description });
     expect((await readManifest(root)).jfdevelops?.skills.map((entry) => entry.name)).toEqual(['validate-forms']);
   });
 
-  it('asks again for invalid or taken skill names', async () => {
+  it('scaffolds when there is nothing to register, asking again for invalid or taken skill names', async () => {
     const root = await createProject(createLibraryFiles());
+
+    await author(root, answer());
+
     const names = ['Not Valid', 'build-forms', 'good-name'];
-    const { status, transcript } = await author(root, scaffoldAnswers('unused', 'Does things', (question) => (question.message === 'Skill name' ? names.shift() : undefined)));
+    const { status, transcript } = await author(root, scaffoldAnswers('unused', 'Does things', (question) => (question.message === scaffoldMessage ? names.shift() : undefined)));
 
     expect(status).toBe('complete');
     expect(transcript).toContain('warn: Use a lowercase kebab-case name of at most 64 characters.');
@@ -246,13 +243,30 @@ describe('runCreateSkills', () => {
     expect(transcript.some((line) => line.includes('Not included in the published package'))).toBe(false);
   });
 
-  it('writes nothing when declined', async () => {
+  it('writes nothing when a question is cancelled', async () => {
     const root = await createProject(createLibraryFiles());
     const before = await readFile(join(root, 'package.json'), 'utf8');
-    const { status } = await author(root, answer((question) => (question.message === 'Apply these changes?' ? false : undefined)));
+    const { status } = await author(root, answer((question) => (question.kind === 'multiselect' ? 'cancel' : undefined)));
 
     expect(status).toBe('cancelled');
     expect(await readFile(join(root, 'package.json'), 'utf8')).toBe(before);
+  });
+
+  it('runs from flags alone, registering by default and rejecting an invalid --name', async () => {
+    const root = await createProject(createLibraryFiles());
+    const silent = () => answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter);
+    const registered = await runCreateSkills({ directory: root, prompter: silent(), listPackedFiles: listFilesFromManifest });
+    const repeated = await runCreateSkills({ directory: root, prompter: silent(), listPackedFiles: listFilesFromManifest });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+    const invalid = await runCreateSkills({ directory: root, prompter: answerWithDefaults(prompter), skillName: 'Not Valid', description: 'x', listPackedFiles: listFilesFromManifest });
+    const scaffolded = await runCreateSkills({ directory: root, prompter: silent(), skillName: 'sort-tables', description: 'Sort tables', listPackedFiles: listFilesFromManifest });
+
+    expect(registered).toBe('complete');
+    expect(repeated).toBe('unchanged');
+    expect(invalid).toBe('failed');
+    expect(transcript).toContain('error: --name Not Valid: Use a lowercase kebab-case name of at most 64 characters.');
+    expect(scaffolded).toBe('complete');
+    expect((await readManifest(root)).jfdevelops?.skills.map((entry) => entry.name)).toEqual(['build-forms', 'sort-tables']);
   });
 });
 

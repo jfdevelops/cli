@@ -171,28 +171,44 @@ export function createReadmeEdit(): FileEdit {
   return { path: 'docs/README.md', transform: (current) => current ?? docsReadme };
 }
 
+export type DocsAnswers = {
+  // Directory of the package the docs describe: `.` or a library target path.
+  package?: string;
+  // Library name shown in the docs.
+  name?: string;
+};
+
 /**
- * Asks which package the docs describe and the library name, then returns the addon options and the
+ * Takes, or asks for, the package the docs describe and the library name, then returns the addon options and the
  * workflow, scripts, ignore entries and docs README to add.
  */
-export async function createDocsSetup(additions: ProjectAdditions, prompter: Prompter) {
+export async function createDocsSetup(additions: ProjectAdditions, prompter: Prompter, answers: DocsAnswers = {}) {
   const { project, config } = additions;
   const candidates = [...new Set([...config.targets.filter((target) => target.kind === 'library').map((target) => target.path), '.'])];
+  const requested = answers.package === undefined ? undefined : answers.package.replace(/^\.\/(?=.)/, '').replace(/\/+$/, '') || '.';
+
+  if (requested !== undefined && !candidates.includes(requested)) {
+    throw new Error(`${answers.package} is not the project root or a library target. Use one of: ${candidates.join(', ')}.`);
+  }
+
   const packageDirectory =
-    candidates.length === 1
+    requested ??
+    (candidates.length === 1
       ? '.'
       : await prompter.select({
           message: 'Which package do the docs describe?',
           choices: candidates.map((candidate) => ({ value: candidate, label: candidate === '.' ? 'the project root' : candidate })),
           initialValue: candidates[0] ?? '.',
-        });
+          flag: '--docs-package <path>',
+        }));
   const manifest = await readPackageManifest(join(project.root, packageDirectory));
 
   if (!manifest?.name) {
     throw new Error(`${packageDirectory === '.' ? 'The project root' : packageDirectory} has no package.json with a name.`);
   }
 
-  const name = await prompter.text({ message: 'Library name shown in the docs', defaultValue: titleFromPackageName(manifest.name) });
+  const name =
+    answers.name ?? (await prompter.text({ message: 'Library name shown in the docs', defaultValue: titleFromPackageName(manifest.name), flag: '--docs-name <name>' }));
   const rootManifest = await readPackageManifest(project.root);
   const workflow = createDocsWorkflow(config.project.packageManager, packageDirectory, rootManifest?.packageManager);
   const files: DesiredFile[] = [{ path: docsWorkflowPath, owner: docsOwner, content: workflow }];

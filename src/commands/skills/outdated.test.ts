@@ -42,7 +42,7 @@ describe('runSkillsOutdated', () => {
       '.agents/skills/jf-git/SKILL.md': 'edited locally',
       '.agents/skills/jf-git/old.md': 'extra',
     });
-    const { prompter, transcript } = createScriptedPrompter(() => false);
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
     const loadUpstream = createUpstream({ 'SKILL.md': 'current', 'references/branches.md': 'new reference' });
 
     await expect(runSkillsOutdated({ directory, prompter, loadUpstream })).resolves.toBe('outdated');
@@ -52,14 +52,14 @@ describe('runSkillsOutdated', () => {
 
   it('detects a change only in a bundled reference', async () => {
     const directory = await createProject({ '.agents/skills/jf-git/SKILL.md': 'current', '.agents/skills/jf-git/references/branches.md': 'old' });
-    const { prompter } = createScriptedPrompter(() => false);
+    const { prompter } = createScriptedPrompter(() => 'cancel');
 
     await expect(runSkillsOutdated({ directory, prompter, loadUpstream: createUpstream({ 'SKILL.md': 'current', 'references/branches.md': 'new' }) })).resolves.toBe('outdated');
   });
 
   it('reports skills absent from upstream without calling them current', async () => {
     const directory = await createProject({ '.agents/skills/custom/SKILL.md': 'custom' });
-    const { prompter, transcript } = createScriptedPrompter(() => false);
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
 
     await expect(runSkillsOutdated({ directory, prompter, loadUpstream: createUpstream() })).resolves.toBe('current');
     expect(transcript).toContain('info: Not present in upstream; not compared: custom.');
@@ -69,7 +69,7 @@ describe('runSkillsOutdated', () => {
   it('does not access the network when no skills are installed', async () => {
     const directory = await createProject({});
     const loadUpstream = createUpstream();
-    const { prompter } = createScriptedPrompter(() => false);
+    const { prompter } = createScriptedPrompter(() => 'cancel');
 
     await expect(runSkillsOutdated({ directory, prompter, loadUpstream })).resolves.toBe('current');
     expect(loadUpstream).not.toHaveBeenCalled();
@@ -77,7 +77,7 @@ describe('runSkillsOutdated', () => {
 
   it('reports upstream access failure instead of claiming skills are current', async () => {
     const directory = await createProject({ '.agents/skills/jf-git/SKILL.md': 'current' });
-    const { prompter, transcript } = createScriptedPrompter(() => false);
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
     const loadUpstream = vi.fn(async () => { throw new Error('network unavailable'); });
 
     await expect(runSkillsOutdated({ directory, prompter, loadUpstream })).resolves.toBe('failed');

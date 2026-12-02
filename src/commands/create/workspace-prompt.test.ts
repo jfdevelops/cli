@@ -1,19 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createScriptedPrompter, type Question } from '../../testing/prompter.js';
 import { chooseAppWorkspace, chooseLibraryWorkspace } from './workspace-prompt.js';
 
 const namespaceMessage = 'What namespace should package names use? (type none for bare names)';
 const appMessage = 'What should the app be called?';
-const addMessage = 'Do you want to add a package?';
-const libraryAddMessage = 'Do you want to add a package? (this makes the project a workspace)';
-const nameMessage = 'What do you want to name this package?';
-const anotherMessage = 'Add another package?';
+const librariesMessage = 'Which libraries should the monorepo start with? (comma-separated, Enter for none)';
+const packagesMessage = 'Which packages should the workspace start with? (comma-separated)';
 
 // Answers by message, in order; a message with no answers left accepts its default, as pressing Enter does.
-function answerWith(answers: Record<string, Array<string | boolean>>) {
+function answerWith(answers: Record<string, string[]>) {
   const remaining = Object.fromEntries(Object.entries(answers).map(([message, values]) => [message, [...values]]));
 
-  return (question: Question) => remaining[question.message]?.shift() ?? (question.kind === 'confirm' ? false : '');
+  return (question: Question) => remaining[question.message]?.shift() ?? '';
 }
 
 function warnings(transcript: string[]) {
@@ -31,7 +30,7 @@ describe('chooseAppWorkspace', () => {
       apps: [{ name: 'acme-web', directory: 'apps/web' }],
       libraries: [],
     });
-    expect(transcript).toEqual([`? ${namespaceMessage}`, `? ${appMessage}`, '? Where should apps live?', '? Where should libraries live?', `? ${addMessage}`]);
+    expect(transcript).toEqual([`? ${namespaceMessage}`, `? ${appMessage}`, '? Where should apps live?', '? Where should libraries live?', `? ${librariesMessage}`]);
   });
 
   it('defaults the namespace to the scope of a scoped project name', async () => {
@@ -41,11 +40,11 @@ describe('chooseAppWorkspace', () => {
         defaults.push(question.defaultValue);
       }
 
-      return question.kind === 'confirm' ? false : '';
+      return '';
     });
 
     await expect(chooseAppWorkspace(prompter, '@acme/site')).resolves.toMatchObject({ apps: [{ name: '@acme/web', directory: 'apps/web' }] });
-    expect(defaults).toEqual(['@acme', 'web', 'apps', 'packages']);
+    expect(defaults).toEqual(['@acme', 'web', 'apps', 'packages', '']);
   });
 
   it('applies a typed namespace, bare names, and custom directories', async () => {
@@ -66,16 +65,8 @@ describe('chooseAppWorkspace', () => {
     await expect(chooseAppWorkspace(prompter, 'acme')).resolves.toMatchObject({ apps: [{ name: '@other/site', directory: 'apps/site' }] });
   });
 
-  it('asks for libraries one at a time, naming each from the namespace and showing where it goes', async () => {
-    const defaults: Array<string | undefined> = [];
-    const respond = answerWith({ [addMessage]: [true], [nameMessage]: ['utils', 'ui'], [anotherMessage]: [true, false] });
-    const { prompter, transcript } = createScriptedPrompter((question) => {
-      if (question.kind === 'text' && question.message === nameMessage) {
-        defaults.push(question.defaultValue);
-      }
-
-      return respond(question);
-    });
+  it('takes libraries as one comma-separated answer, naming each from the namespace', async () => {
+    const { prompter } = createScriptedPrompter(answerWith({ [librariesMessage]: ['utils, ui'] }));
 
     await expect(chooseAppWorkspace(prompter, 'acme')).resolves.toMatchObject({
       libraries: [
@@ -83,14 +74,32 @@ describe('chooseAppWorkspace', () => {
         { name: 'acme-ui', directory: 'packages/ui' },
       ],
     });
-    expect(defaults).toEqual(['core', undefined]);
-    expect(transcript.filter((line) => line.startsWith('success:'))).toEqual(['success: Added packages/utils (acme-utils)', 'success: Added packages/ui (acme-ui)']);
   });
 
-  it('names the first library core when its default is accepted', async () => {
-    const { prompter } = createScriptedPrompter(answerWith({ [addMessage]: [true] }));
+  it('uses answers given as flags without asking them', async () => {
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
 
-    await expect(chooseAppWorkspace(prompter, 'acme')).resolves.toMatchObject({ libraries: [{ name: 'acme-core', directory: 'packages/core' }] });
+    await expect(
+      chooseAppWorkspace(prompter, 'acme', { namespace: '@acme', appName: 'site', appsDirectory: 'services', packagesDirectory: 'libs', packages: ['ui'] }),
+    ).resolves.toEqual({
+      appsDirectory: 'services',
+      packagesDirectory: 'libs',
+      apps: [{ name: '@acme/site', directory: 'services/site' }],
+      libraries: [{ name: '@acme/ui', directory: 'libs/ui' }],
+    });
+    expect(transcript).toEqual([]);
+  });
+
+  it('fails on an invalid flag value instead of asking again', async () => {
+    const { prompter } = createScriptedPrompter(() => 'cancel');
+
+    await expect(chooseAppWorkspace(prompter, 'acme', { namespace: 'acme', appName: 'Bad Name' })).rejects.toThrow('Bad Name is not a valid app name.');
+  });
+
+  it('fails on an invalid default when answering by defaults, naming the flag', async () => {
+    const prompter = answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter);
+
+    await expect(chooseAppWorkspace(prompter, 'web', { namespace: 'none' })).rejects.toThrow('web is already used in this workspace. Choose a different name. Pass --app-name <name>.');
   });
 
   it('asks again after an invalid namespace, app name, or directory', async () => {
@@ -121,15 +130,13 @@ describe('chooseAppWorkspace', () => {
     expect(warnings(transcript)).toEqual(['warn: acme is already used in this workspace. Choose a different name.']);
   });
 
-  it('asks again for a library named like the app, in a directory the app uses, or repeating a library', async () => {
+  it('asks again for libraries named like the app, in a directory the app uses, or repeated', async () => {
     const { prompter, transcript } = createScriptedPrompter(
       answerWith({
         'Where should apps live?': ['shared'],
         'Where should libraries live?': ['shared'],
-        [addMessage]: [true],
-        // acme-web is the app's name, shared/web is its directory, and acme-utils is the first library once it is added.
-        [nameMessage]: ['web', '@other/web', 'utils', 'utils', 'ui'],
-        [anotherMessage]: [true, false],
+        // acme-web is the app's name, shared/web is its directory, and utils is repeated.
+        [librariesMessage]: ['web', '@other/web', 'utils, utils', 'utils, ui'],
       }),
     );
 
@@ -142,53 +149,35 @@ describe('chooseAppWorkspace', () => {
       'warn: acme-utils is already used in this workspace. Choose a different name.',
     ]);
   });
-
-  it('asks again when a library after the first is left empty', async () => {
-    const { prompter, transcript } = createScriptedPrompter(answerWith({ [addMessage]: [true], [nameMessage]: ['utils', '', 'ui'], [anotherMessage]: [true, false] }));
-
-    const layout = await chooseAppWorkspace(prompter, 'acme');
-
-    expect(layout.libraries.map((library) => library.name)).toEqual(['acme-utils', 'acme-ui']);
-    expect(warnings(transcript)).toEqual(['warn: Enter a package name.']);
-  });
 });
 
 describe('chooseLibraryWorkspace', () => {
-  it('keeps a single package when declined, without asking anything else', async () => {
+  it('makes a workspace of scoped libraries with no apps directory, starting with core by default', async () => {
     const { prompter, transcript } = createScriptedPrompter(answerWith({}));
-
-    await expect(chooseLibraryWorkspace(prompter, 'acme')).resolves.toBeUndefined();
-    expect(transcript).toEqual([`? ${libraryAddMessage}`]);
-  });
-
-  it('makes a workspace of scoped libraries named in a loop with no apps directory', async () => {
-    const { prompter, transcript } = createScriptedPrompter(
-      answerWith({ [libraryAddMessage]: [true], [nameMessage]: ['', 'utils'], [anotherMessage]: [true, false] }),
-    );
 
     await expect(chooseLibraryWorkspace(prompter, 'acme')).resolves.toEqual({
       appsDirectory: undefined,
       packagesDirectory: 'packages',
       apps: [],
+      libraries: [{ name: '@acme/core', directory: 'packages/core' }],
+    });
+    expect(transcript).toEqual([`? ${namespaceMessage}`, '? Where should libraries live?', `? ${packagesMessage}`]);
+  });
+
+  it('takes several packages in one answer', async () => {
+    const { prompter } = createScriptedPrompter(answerWith({ [packagesMessage]: ['core,utils'] }));
+
+    await expect(chooseLibraryWorkspace(prompter, 'acme')).resolves.toMatchObject({
       libraries: [
         { name: '@acme/core', directory: 'packages/core' },
         { name: '@acme/utils', directory: 'packages/utils' },
       ],
     });
-    expect(transcript.slice(0, 6)).toEqual([
-      `? ${libraryAddMessage}`,
-      `? ${namespaceMessage}`,
-      '? Where should libraries live?',
-      `? ${nameMessage}`,
-      'success: Added packages/core (@acme/core)',
-      `? ${anotherMessage}`,
-    ]);
-    expect(transcript.some((line) => line.includes('Where should apps live?'))).toBe(false);
   });
 
   it('defaults the namespace to the scope of a scoped project name', async () => {
     const defaults: Array<string | undefined> = [];
-    const respond = answerWith({ [libraryAddMessage]: [true] });
+    const respond = answerWith({});
     const { prompter } = createScriptedPrompter((question) => {
       if (question.kind === 'text' && question.message === namespaceMessage) {
         defaults.push(question.defaultValue);
@@ -202,9 +191,16 @@ describe('chooseLibraryWorkspace', () => {
   });
 
   it('asks again for a library named like the workspace itself', async () => {
-    const { prompter, transcript } = createScriptedPrompter(answerWith({ [libraryAddMessage]: [true], [namespaceMessage]: ['none'], [nameMessage]: ['core', 'utils'] }));
+    const { prompter, transcript } = createScriptedPrompter(answerWith({ [namespaceMessage]: ['none'], [packagesMessage]: ['core', 'utils'] }));
 
     await expect(chooseLibraryWorkspace(prompter, 'core')).resolves.toMatchObject({ libraries: [{ name: 'utils' }] });
     expect(warnings(transcript)).toEqual(['warn: core is already used in this workspace. Choose a different name.']);
+  });
+
+  it('rejects an empty package list and app-only flags', async () => {
+    const { prompter } = createScriptedPrompter(() => 'cancel');
+
+    await expect(chooseLibraryWorkspace(prompter, 'acme', { namespace: 'acme', packagesDirectory: 'packages', packages: [] })).rejects.toThrow('Enter at least one package name.');
+    await expect(chooseLibraryWorkspace(prompter, 'acme', { appName: 'web' })).rejects.toThrow('--app-name and --apps-dir are only valid for an app monorepo.');
   });
 });

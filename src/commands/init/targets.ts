@@ -10,63 +10,52 @@ function describeTarget(target: DetectedTarget) {
   return target.path === '.' ? (target.name ?? 'the project root') : `${target.path}${target.name ? ` (${target.name})` : ''}`;
 }
 
-async function askKind(target: DetectedTarget, prompter: Prompter, initialValue?: ConfirmedTarget['kind']) {
+function askKind(target: DetectedTarget, prompter: Prompter) {
 
-  return prompter.select({
+  return prompter.select<ConfirmedTarget['kind']>({
     message: `Is ${describeTarget(target)} an app or a library?`,
     choices: [
       { value: 'app', label: 'App', hint: 'deployable application' },
       { value: 'library', label: 'Library', hint: 'published or shared package' },
     ],
-    ...(initialValue ? { initialValue } : {}),
-  });
-}
-
-/** Accepts detected target kinds without prompting. Unknown kinds fail so the agent can fix them interactively. */
-export function resolveTargets(targets: DetectedTarget[], prompter: Prompter): ConfirmedTarget[] {
-  prompter.note(
-    targets.map((target) => `${describeTarget(target)}: ${target.kind} (${target.reasons.join(', ')})`).join('\n'),
-    'Detected targets',
-  );
-
-  return targets.map((target) => {
-    if (target.kind === 'unknown') {
-      throw new Error(
-        `Target ${describeTarget(target)} has an unknown kind. Run jfdevelops init interactively to choose app or library.`,
-      );
-    }
-
-    return { path: target.path, kind: target.kind };
+    flag: `--targets ${target.path}=<app|library>`,
   });
 }
 
 /**
- * Shows detected targets, asks for the type of any ambiguous target, and lets the user correct
- * detected types before they are recorded.
+ * Shows detected targets and records their kinds. A kind passed with --targets wins, then the kind already recorded in
+ * jfdevelops.json, then the detected one; only a target with none of these is asked about.
  */
-export async function confirmTargets(targets: DetectedTarget[], prompter: Prompter) {
-  const confirmed: ConfirmedTarget[] = [];
-  const hasDetectedKinds = targets.some((target) => target.kind !== 'unknown');
+export async function chooseTargets(targets: DetectedTarget[], kinds: Map<string, ConfirmedTarget['kind']>, prompter: Prompter, recorded: Array<Pick<ConfirmedTarget, 'path' | 'kind'>> = []) {
+  const recordedKinds = new Map(recorded.map((target) => [target.path, target.kind]));
+
+  function describeSource(target: DetectedTarget) {
+    if (kinds.has(target.path)) {
+
+      return 'from --targets';
+    }
+
+    return recordedKinds.has(target.path) ? 'recorded in jfdevelops.json' : target.reasons.join(', ');
+  }
+
+  const unknownPaths = [...kinds.keys()].filter((path) => !targets.some((target) => target.path === path));
+
+  if (unknownPaths.length > 0) {
+    throw new Error(`--targets names ${unknownPaths.join(', ')}, which ${unknownPaths.length === 1 ? 'is' : 'are'} not a detected target. Detected: ${targets.map((target) => target.path).join(', ')}.`);
+  }
 
   prompter.note(
-    targets.map((target) => `${describeTarget(target)}: ${target.kind} (${target.reasons.join(', ')})`).join('\n'),
+    targets.map((target) => `${describeTarget(target)}: ${kinds.get(target.path) ?? recordedKinds.get(target.path) ?? target.kind} (${describeSource(target)})`).join('\n'),
     'Detected targets',
   );
 
+  const confirmed: ConfirmedTarget[] = [];
+
   for (const target of targets) {
-    confirmed.push({ path: target.path, kind: target.kind === 'unknown' ? await askKind(target, prompter) : target.kind });
+    const kind = kinds.get(target.path) ?? recordedKinds.get(target.path) ?? (target.kind === 'unknown' ? await askKind(target, prompter) : target.kind);
+
+    confirmed.push({ path: target.path, kind });
   }
 
-  if (!hasDetectedKinds || (await prompter.confirm({ message: 'Use these target types?', initialValue: true }))) {
-
-    return confirmed;
-  }
-
-  const corrected: ConfirmedTarget[] = [];
-
-  for (const [index, target] of targets.entries()) {
-    corrected.push({ path: target.path, kind: await askKind(target, prompter, confirmed[index]?.kind) });
-  }
-
-  return corrected;
+  return confirmed;
 }

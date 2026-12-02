@@ -1,8 +1,10 @@
 import { installPackage as defaultInstallPackage, type PackageInstaller } from '../../dependencies/install.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import type { OpenSharedSkills } from '../../skills/shared.js';
 import { findAdditions, formatAdditions, type ProjectAdditions } from './additions.js';
 import { addAddon } from './addon.js';
+import type { DocsAnswers } from './docs.js';
 import { applyAdditions, type AddStatus } from './apply.js';
 import { addPackage, type PackageVisibility } from './package.js';
 import { addSkill, chooseSkills } from './skill.js';
@@ -15,6 +17,17 @@ export type AddOptions = {
   kind?: AdditionKind;
   name?: string;
   visibility?: PackageVisibility;
+  // add package: directory for the new package.
+  path?: string;
+  // add addon: where to install a missing addon package.
+  scope?: string;
+  // add addon: which of the addon's skills to install.
+  skills?: string[];
+  // add addon docs: the documented package and library name.
+  docs?: DocsAnswers;
+  // add skill: the package, or package@version, that provides the skill.
+  source?: string;
+  conflicts?: ConflictResolution;
   installPackage?: PackageInstaller;
   openSharedSkills?: OpenSharedSkills;
 };
@@ -34,11 +47,11 @@ async function browseAdditions(options: AddOptions, additions: ProjectAdditions)
     return 'unchanged';
   }
 
-  const kind = await prompter.select({ message: 'What would you like to add?', choices });
+  const kind = await prompter.select({ message: 'What would you like to add?', choices, flag: 'a kind and name, such as jfdevelops add skill <name>' });
 
   if (kind === 'skill') {
     const skills = await chooseSkills(additions, prompter);
-    const status = await applyAdditions(additions, { skills }, prompter);
+    const status = await applyAdditions(additions, { skills }, prompter, options.conflicts);
 
     if (status === 'complete') {
       prompter.outro(`Enabled ${skills.map((skill) => skill.name).join(', ')}.`);
@@ -51,44 +64,54 @@ async function browseAdditions(options: AddOptions, additions: ProjectAdditions)
     const name = await prompter.select({
       message: 'Which addon should be added?',
       choices: additions.addons.map((addon) => ({ value: addon.name, label: addon.name, hint: addon.isInstalled ? 'installed, not adopted' : addon.description })),
+      flag: 'an addon name: jfdevelops add addon <name>',
     });
 
-    return addAddon({
-      directory: options.directory,
-      additions,
-      name,
-      prompter,
-      installPackage: options.installPackage ?? defaultInstallPackage,
-      ...(options.openSharedSkills ? { openSharedSkills: options.openSharedSkills } : {}),
-    });
+    return addNamed(options, additions, 'addon', name);
   }
 
-  return addPackage(additions, await prompter.text({ message: 'Package name', placeholder: '@scope/name' }), prompter);
+  return addNamed(options, additions, 'package', await prompter.text({ message: 'Package name', placeholder: '@scope/name', flag: 'a package name: jfdevelops add package <name>' }));
+}
+
+function addNamed(options: AddOptions, additions: ProjectAdditions, kind: AdditionKind, name: string): Promise<AddStatus> {
+  const { directory, prompter, openSharedSkills, conflicts } = options;
+  const conflictOptions = conflicts ? { conflicts } : {};
+
+  switch (kind) {
+    case 'skill':
+
+      return addSkill(additions, name, prompter, { ...(options.source ? { source: options.source } : {}), ...conflictOptions });
+    case 'addon':
+
+      return addAddon({
+        directory,
+        additions,
+        name,
+        prompter,
+        installPackage: options.installPackage ?? defaultInstallPackage,
+        ...(openSharedSkills ? { openSharedSkills } : {}),
+        ...(options.scope !== undefined ? { scope: options.scope } : {}),
+        ...(options.skills ? { skills: options.skills } : {}),
+        ...(options.docs ? { docs: options.docs } : {}),
+        ...conflictOptions,
+      });
+    case 'package':
+
+      return addPackage(additions, name, prompter, {
+        ...(options.visibility ? { visibility: options.visibility } : {}),
+        ...(options.path !== undefined ? { path: options.path } : {}),
+        ...conflictOptions,
+      });
+  }
 }
 
 async function addToProject(options: AddOptions): Promise<AddStatus> {
-  const { directory, prompter, kind, name, openSharedSkills } = options;
+  const { directory, kind, name, openSharedSkills } = options;
   const additions = await findAdditions(directory, [], openSharedSkills);
 
   if (kind && name) {
-    switch (kind) {
-      case 'skill':
 
-        return addSkill(additions, name, prompter);
-      case 'addon':
-
-        return addAddon({
-          directory,
-          additions,
-          name,
-          prompter,
-          installPackage: options.installPackage ?? defaultInstallPackage,
-          ...(openSharedSkills ? { openSharedSkills } : {}),
-        });
-      case 'package':
-
-        return addPackage(additions, name, prompter, options.visibility);
-    }
+    return addNamed(options, additions, kind, name);
   }
 
   return browseAdditions(options, additions);
@@ -96,7 +119,7 @@ async function addToProject(options: AddOptions): Promise<AddStatus> {
 
 /**
  * Adds a skill, addon, or workspace package to a configured project, or browses what is available.
- * Every change is previewed and confirmed before anything is written.
+ * Every change is shown as it is applied; only conflicts with existing files are asked about.
  */
 export async function runAdd(options: AddOptions): Promise<AddStatus> {
   const { prompter, kind } = options;
@@ -134,7 +157,7 @@ export async function runAddList({
 
   try {
     prompter.note(formatAdditions(await findAdditions(directory, [], openSharedSkills)), 'Available additions');
-    prompter.outro('Run jfdevelops add to choose interactively.');
+    prompter.outro('Run jfdevelops add <skill|addon|package> <name> to add one.');
 
     return 'complete' as const;
   } catch (error) {

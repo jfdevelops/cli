@@ -39,7 +39,7 @@ function createTerminal() {
 }
 
 describe('createClackPrompter', () => {
-  it('answers select, multiselect, text, and confirm prompts from the keyboard', async () => {
+  it('answers select, multiselect, and text prompts from the keyboard', async () => {
     const terminal = createTerminal();
     const choices = [
       { value: 'app', label: 'App' },
@@ -59,11 +59,6 @@ describe('createClackPrompter', () => {
 
     await terminal.type('s', 'h', 'o', 'p', 's', keys.enter);
     await expect(text).resolves.toBe('shops');
-
-    const confirm = terminal.prompter.confirm({ message: 'Apply?', initialValue: true });
-
-    await terminal.type(keys.enter);
-    await expect(confirm).resolves.toBe(true);
     expect(terminal.getOutput()).toContain('Kind?');
   });
 
@@ -95,10 +90,10 @@ describe('createClackPrompter', () => {
     ['Ctrl+C', keys.interrupt],
   ])('turns %s into a cancellation', async (_name, key) => {
     const terminal = createTerminal();
-    const confirm = terminal.prompter.confirm({ message: 'Apply these changes?' });
+    const select = terminal.prompter.select({ message: 'How should package.json be handled?', choices: [{ value: 'keep', label: 'Keep' }] });
 
     await terminal.type(key);
-    await expect(confirm).rejects.toBeInstanceOf(PromptCancelledError);
+    await expect(select).rejects.toBeInstanceOf(PromptCancelledError);
   });
 
   it('cancels a whole command from the keyboard without writing anything', async () => {
@@ -114,7 +109,7 @@ describe('createClackPrompter', () => {
         openSharedSkills: openTestSharedSkills(),
       });
 
-      await terminal.waitFor('Use these target types?');
+      await terminal.waitFor('Which coding agents should load the skills?');
       await terminal.type(keys.escape);
       await expect(status).resolves.toBe('cancelled');
       expect(terminal.getOutput()).toContain('Init cancelled. No files were changed.');

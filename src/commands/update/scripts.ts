@@ -96,7 +96,8 @@ export function createScriptConflictResolver(prompter: Prompter, policy?: Script
           { value: 'replace', label: 'Remove it', hint: 'recommended' },
           { value: 'keep', label: 'Keep yours', hint: `${conflict.current}; may clash with the Vite+ task` },
         ],
-        initialValue: 'replace',
+        // Removal is only a suggestion to someone who can decline it; a run that cannot ask keeps the script.
+        initialValue: prompter.isInteractive ? 'replace' : 'keep',
       });
     }
 

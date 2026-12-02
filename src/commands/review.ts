@@ -29,7 +29,7 @@ export function renderPlanTree(projectRoot: string, plan: ChangePlan, isConfigCh
 /**
  * Shows each conflict with its diff and asks whether to keep the current file or apply the planned
  * content. Conflicts that cannot be overwritten are reported and kept. When policy is set, every
- * overwritable conflict uses that choice without prompting.
+ * overwritable conflict uses that choice without prompting; answering by defaults keeps the file.
  */
 export async function resolveConflicts(plan: ChangePlan, prompter: Prompter, policy?: ConflictResolution) {
   const resolutions: Record<string, ConflictResolution> = {};
@@ -61,6 +61,7 @@ export async function resolveConflicts(plan: ChangePlan, prompter: Prompter, pol
         { value: 'overwrite', label: conflict.desired === undefined ? 'Delete it' : 'Replace it with the planned content' },
       ],
       initialValue: 'keep',
+      flag: '--conflicts <keep|overwrite>',
     });
   }
 
