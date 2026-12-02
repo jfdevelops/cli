@@ -139,12 +139,12 @@ async function chooseKind(prompter: Prompter, answers: CreateAnswers) {
   }
 
   // A layout flag only fits one kind, so it answers this question too.
-  if (answers.monorepo || answers.appName !== undefined || answers.appsDirectory !== undefined) {
+  if (answers.monorepo !== undefined || answers.appName !== undefined || answers.appsDirectory !== undefined) {
 
     return 'app';
   }
 
-  if (answers.workspace) {
+  if (answers.workspace !== undefined) {
 
     return 'library';
   }
@@ -382,7 +382,7 @@ async function createProject(options: CreateOptions): Promise<CreateStatus> {
     agents: selection.agents,
     formatter: selection.formatter,
     selectedSkills,
-    missingSourceSkills: [],
+    keptSkills: [],
   };
   const plannedConfig = parseProjectConfig(createInitConfig({ ...configOptions, managedFiles: plan.managedFiles }));
   const plannedChanges: string[] = [];

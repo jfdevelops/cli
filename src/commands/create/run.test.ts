@@ -225,6 +225,21 @@ describe('runCreate', () => {
     expect(contradiction.transcript).toContain('error: --no-workspace cannot be combined with workspace flags such as --namespace or --packages.');
   });
 
+  it.each([
+    [{ monorepo: false }, 'app'],
+    [{ workspace: false }, 'library'],
+  ] as const)('infers the kind from %j', async (answers, kind) => {
+    const fixture = await createFixture({});
+    const destination = join(fixture.root, 'site');
+
+    fixtures.push(fixture);
+
+    await expect(
+      runCreate({ directory: destination, version: '0.1.0', prompter: answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter), answers, ...noopLifecycle }),
+    ).resolves.toBe('complete');
+    expect((await readProjectConfig(destination))?.targets).toMatchObject([{ path: '.', kind }]);
+  });
+
   it('names the flag for a question without a default when answering by defaults', async () => {
     const fixture = await createFixture({});
     const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
