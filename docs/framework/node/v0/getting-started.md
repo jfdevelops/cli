@@ -14,12 +14,12 @@ In this guide you will:
 
 Interactive file changes are previewed before confirmation. With `--yes`, `create` and `init` apply without prompting. Cancellation stops the remaining work and does not roll back earlier installs; see the retained installs described for [`add`](commands.md#add), [`update`](commands.md#update-directory), and [`skills update`](commands.md#skills-update-skills).
 
-Agents and scripts can run `create` and `init` with `--yes` and flags instead of prompts—for example `npx @jfdevelops/cli create my-app --kind app --yes` or `npx @jfdevelops/cli init --yes`. See [Command reference](commands.md) for the flag defaults.
+Agents and scripts can run `create` and `init` with `--yes` and flags instead of prompts—for example `npx @jfdevelops/cli@0.11.0 create my-app --kind app --yes` or `npx @jfdevelops/cli@0.11.0 init --yes`. See [Command reference](commands.md) for the flag defaults.
 
 ## Start a new project
 
 ```sh
-npx @jfdevelops/cli create my-project
+npx @jfdevelops/cli@0.11.0 create my-project
 ```
 
 Pass `.` instead of a name to create the project in the current directory, named after it. A valid scoped name such as `@acme/site` is the package name and creates the project in `./site`. Any other argument is the destination, and its last path segment is the package name (`create apps/web` names the package `web` without asking). `create` asks for the name only when that segment is not a valid name, and with `--yes` it fails with "Invalid package name" instead. With no argument, it asks for both. It then asks whether the project is an app or a library, whether to make an app a **Monorepo** or add a package to a library, the template, package manager, formatter (Prettier or Biome), coding agents, and whether to initialize Git, with an optional remote URL. It then:
@@ -34,7 +34,7 @@ The destination may contain files: differing paths go through conflict review. A
 ## Adopt an existing project
 
 ```sh
-npx @jfdevelops/cli init
+npx @jfdevelops/cli@0.11.0 init
 ```
 
 `init` works through these steps:

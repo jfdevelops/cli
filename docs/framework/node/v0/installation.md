@@ -21,8 +21,8 @@ pnpm, yarn, or bun; install the package manager your project uses before setup.
 ## Run without installing
 
 ```sh
-npx @jfdevelops/cli --help
-npx @jfdevelops/cli create my-project
+npx @jfdevelops/cli@0.11.0 --help
+npx @jfdevelops/cli@0.11.0 create my-project
 ```
 
 Use the scoped package name with `npx`. The executable installed by the package
@@ -31,19 +31,19 @@ is named `jfdevelops`.
 ## Add a project dependency
 
 ```npm
-npm i -D @jfdevelops/cli
+npm i -D @jfdevelops/cli@0.11.0
 ```
 
 ```pnpm
-pnpm add -D @jfdevelops/cli
+pnpm add -D @jfdevelops/cli@0.11.0
 ```
 
 ```yarn
-yarn add -D @jfdevelops/cli
+yarn add -D @jfdevelops/cli@0.11.0
 ```
 
 ```bun
-bun add -D @jfdevelops/cli
+bun add -D @jfdevelops/cli@0.11.0
 ```
 
 Run the local executable through your package manager, for example:
@@ -58,7 +58,7 @@ pnpm exec jfdevelops init
 ## Run in automation
 
 ```sh
-npx @jfdevelops/cli create my-project --kind app --yes --no-git
+npx @jfdevelops/cli@0.11.0 create my-project --kind app --yes --no-git
 pnpm exec jfdevelops skills --check
 ```
 

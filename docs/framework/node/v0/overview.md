@@ -10,8 +10,8 @@ The jfdevelops CLI creates TypeScript projects, adopts existing repositories, an
 
 | Goal | Command | Read next |
 | --- | --- | --- |
-| Start an app or library | `npx @jfdevelops/cli create my-project` | [Getting started](getting-started.md) |
-| Adopt an existing repository | `npx @jfdevelops/cli init` | [Getting started](getting-started.md#adopt-an-existing-project) |
+| Start an app or library | `npx @jfdevelops/cli@0.11.0 create my-project` | [Getting started](getting-started.md) |
+| Adopt an existing repository | `npx @jfdevelops/cli@0.11.0 init` | [Getting started](getting-started.md#adopt-an-existing-project) |
 | Add an integration such as Convex or docs | `jfdevelops add addon <name>` | [Addons](addons.md) |
 | Enable a skill or add a workspace package | `jfdevelops add` | [Command reference](commands.md#add) |
 | Check installed skill copies | `jfdevelops skills --check` | [Skills and conflicts](skills.md#check-skill-status) |
