@@ -2,7 +2,7 @@
 // their dependencies and running the generated format:check and build scripts, plus typecheck and test in workspaces.
 // Requires network access.
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +94,13 @@ try {
     const transcript = [];
     // The CLI version under test may not be published yet, so projects install the packed tarball instead.
     const installDependency = async ({ packageManager, isWorkspaceRoot }) => {
+      const manifestPath = join(directory, 'package.json');
+      const projectManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+
+      // pnpm resolves the version already in the manifest before the tarball replaces it, which fails for an unpublished version.
+      projectManifest.devDependencies[manifest.name] = `file:${tarball.replaceAll('\\', '/')}`;
+      await writeFile(manifestPath, `${JSON.stringify(projectManifest, null, 2)}\n`);
+
       const flags = packageManager === 'pnpm' && isWorkspaceRoot ? ['--workspace-root'] : [];
 
       await runCommand(packageManager, packageManager === 'npm' ? ['install', '--save-dev', tarball] : ['add', '--save-dev', ...flags, tarball], { cwd: directory });
