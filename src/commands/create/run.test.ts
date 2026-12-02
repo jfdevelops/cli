@@ -7,6 +7,7 @@ import { runAdd } from '../add/run.js';
 import { detectWorkspace } from '../../detect/workspace.js';
 import { hashContent } from '../../plan/hash.js';
 import { createFixture } from '../../testing/fixture.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createScriptedPrompter, type Question } from '../../testing/prompter.js';
 import { openTestSharedSkills } from '../../testing/shared-skills.js';
 import { runCreate, type CreateOptions } from './run.js';
@@ -17,13 +18,14 @@ const agentsPrompt = 'Which coding agents should load the skills?';
 
 const remotePrompt = 'Git remote URL (optional, press Enter to skip)';
 
-const addPackageMessages = ['Do you want to add a package?', 'Do you want to add a package? (this makes the project a workspace)'];
+const packagesPrompts = ['Which libraries should the monorepo start with? (comma-separated, Enter for none)', 'Which packages should the workspace start with? (comma-separated)'];
+
+type ProjectAnswers = Partial<Record<Question['kind'], string | string[]>> & { layout?: 'single' | 'monorepo' | 'workspace' };
 
 // `remoteUrls` answer the remote prompt in order, skipping the remote once they run out. `libraryNames` are the packages
-// to add, in order; an empty string accepts the default name, and none means no packages are added.
-function answerProject(overrides: Partial<Record<Question['kind'], string | boolean | string[]>> = {}, remoteUrls: string[] = [], libraryNames: string[] = []) {
+// to start a workspace with; giving any makes the project a workspace.
+function answerProject(overrides: ProjectAnswers = {}, remoteUrls: string[] = [], libraryNames: string[] = []) {
   const remaining = [...remoteUrls];
-  const names = [...libraryNames];
 
   return (question: Question) => {
     if (question.message === remotePrompt) {
@@ -31,14 +33,19 @@ function answerProject(overrides: Partial<Record<Question['kind'], string | bool
       return remaining.shift() ?? '';
     }
 
-    if (addPackageMessages.includes(question.message) || question.message === 'Add another package?') {
+    if (question.message === 'How should the app be structured?') {
 
-      return names.length > 0;
+      return overrides.layout ?? (libraryNames.length > 0 ? 'monorepo' : 'single');
     }
 
-    if (question.message === 'What do you want to name this package?') {
+    if (question.message === 'How should the library be structured?') {
 
-      return names.shift() ?? '';
+      return overrides.layout ?? (libraryNames.length > 0 ? 'workspace' : 'single');
+    }
+
+    if (packagesPrompts.includes(question.message)) {
+
+      return libraryNames.join(', ');
     }
 
     if (question.kind === 'multiselect' && question.message === agentsPrompt) {
@@ -56,11 +63,6 @@ function answerProject(overrides: Partial<Record<Question['kind'], string | bool
     if (question.kind === 'text') {
 
       return question.defaultValue ?? 'my-project';
-    }
-
-    if (question.kind === 'confirm') {
-
-      return true;
     }
 
     if (question.kind === 'multiselect') {
@@ -116,9 +118,9 @@ describe('runCreate', () => {
       runCreate({
         directory: destination,
         version: '0.1.0',
-        prompter,
+        prompter: answerWithDefaults(prompter),
         answers: { kind: 'app' },
-        nonInteractive: { conflicts: 'keep' },
+        conflicts: 'keep',
         ...noopLifecycle,
       }),
     ).resolves.toBe('complete');
@@ -184,6 +186,54 @@ describe('runCreate', () => {
     const manifestRecord = (await readProjectConfig(destination))?.managedFiles.find((file) => file.path === 'package.json');
 
     expect(manifestRecord?.sha256).toBe(hashContent(await readFile(join(destination, 'package.json'))));
+  });
+
+  it('asks only what flags leave open, even in a terminal', async () => {
+    const fixture = await createFixture({});
+    const destination = join(fixture.root, 'kit');
+    const { prompter, transcript } = createScriptedPrompter(answerProject());
+
+    fixtures.push(fixture);
+
+    await expect(
+      runCreate({
+        directory: destination,
+        version: '0.1.0',
+        prompter,
+        answers: { kind: 'library', workspace: false, templateName: 'typescript-library', packageManager: 'npm', formatter: 'biome', agents: ['codex'], shouldInitializeGit: false },
+        ...noopLifecycle,
+      }),
+    ).resolves.toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(await readProjectConfig(destination)).toMatchObject({ project: { packageManager: 'npm' }, formatter: 'biome', agents: ['codex'], targets: [{ path: '.', kind: 'library' }] });
+  });
+
+  it('infers a workspace from workspace flags and rejects contradictions', async () => {
+    const fixture = await createFixture({});
+    const destination = join(fixture.root, 'kit');
+    const contradiction = createScriptedPrompter(answerProject());
+
+    fixtures.push(fixture);
+
+    await expect(
+      runCreate({ directory: destination, version: '0.1.0', prompter: answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter), answers: { kind: 'library', packages: ['core', 'utils'] }, ...noopLifecycle }),
+    ).resolves.toBe('complete');
+    expect(existsSync(join(destination, 'packages/utils/package.json'))).toBe(true);
+    await expect(
+      runCreate({ directory: join(fixture.root, 'other'), version: '0.1.0', prompter: contradiction.prompter, answers: { kind: 'library', workspace: false, packages: ['core'] }, ...noopLifecycle }),
+    ).resolves.toBe('failed');
+    expect(contradiction.transcript).toContain('error: --no-workspace cannot be combined with workspace flags such as --namespace or --packages.');
+  });
+
+  it('names the flag for a question without a default when answering by defaults', async () => {
+    const fixture = await createFixture({});
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    fixtures.push(fixture);
+
+    await expect(runCreate({ directory: join(fixture.root, 'site'), version: '0.1.0', prompter: answerWithDefaults(prompter), ...noopLifecycle })).resolves.toBe('failed');
+    expect(transcript.find((line) => line.startsWith('error:'))).toContain('Pass --kind <app|library>');
+    expect(existsSync(join(fixture.root, 'site'))).toBe(false);
   });
 
   it('names the project from the argument without asking for a name or destination', async () => {
@@ -334,7 +384,7 @@ describe('runCreate', () => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'site');
     const workspaceRootFlags: Array<boolean | undefined> = [];
-    const { prompter, transcript } = createScriptedPrompter(answerProject({ multiselect: ['monorepo'] }));
+    const { prompter, transcript } = createScriptedPrompter(answerProject({ layout: 'monorepo' }));
 
     fixtures.push(fixture);
 
@@ -378,7 +428,7 @@ describe('runCreate', () => {
   it('adds libraries to an app monorepo as private packages in packages', async () => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'site');
-    const { prompter, transcript } = createScriptedPrompter(answerProject({ multiselect: ['monorepo'] }, [], ['utils', 'ui']));
+    const { prompter, transcript } = createScriptedPrompter(answerProject({ layout: 'monorepo' }, [], ['utils', 'ui']));
 
     fixtures.push(fixture);
 
@@ -398,7 +448,6 @@ describe('runCreate', () => {
       ['packages/utils', 'library', 'typescript-library'],
       ['packages/ui', 'library', 'typescript-library'],
     ]);
-    expect(transcript).toContain('success: Added packages/utils (site-utils)');
     expect(transcript.find((line) => line.startsWith('note [Project layout]'))).toContain('packages/');
   });
 
@@ -406,7 +455,7 @@ describe('runCreate', () => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'kit');
     // One answerer for the whole conversation keeps track of which package names are left to give.
-    const respond = answerProject({}, [], ['', 'utils']);
+    const respond = answerProject({}, [], ['core', 'utils']);
     const { prompter } = createScriptedPrompter((question) => (question.message === 'What kind of project are you creating?' ? 'library' : respond(question)));
 
     fixtures.push(fixture);
@@ -437,25 +486,16 @@ describe('runCreate', () => {
   ])('lets add package default to %s of a created monorepo', async (_name, librariesDirectory, expected) => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'site');
-    const respond = answerProject({ multiselect: ['monorepo'] });
+    const respond = answerProject({ layout: 'monorepo' });
     const { prompter } = createScriptedPrompter((question) => (librariesDirectory && question.message === 'Where should libraries live?' ? librariesDirectory : respond(question)));
-    const defaults: Array<string | undefined> = [];
-    const { prompter: addPrompter } = createScriptedPrompter((question) => {
-      if (question.kind === 'text') {
-        defaults.push(question.defaultValue);
-
-        return question.defaultValue ?? '';
-      }
-
-      return question.kind === 'confirm' ? false : '';
-    });
+    const addPrompter = answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter);
 
     fixtures.push(fixture);
 
     await expect(runCreate({ directory: destination, version: '0.1.0', prompter, ...noopLifecycle })).resolves.toBe('complete');
-    await runAdd({ directory: destination, kind: 'package', name: 'utils', prompter: addPrompter });
+    await expect(runAdd({ directory: destination, kind: 'package', name: 'utils', prompter: addPrompter, openSharedSkills: noopLifecycle.openSharedSkills })).resolves.toBe('complete');
 
-    expect(defaults).toEqual([expected]);
+    expect(existsSync(join(destination, expected, 'package.json'))).toBe(true);
   });
 
   it('shows the project layout for a single package too, without the workspace note', async () => {
@@ -475,7 +515,7 @@ describe('runCreate', () => {
     expect(transcript.findIndex((line) => line.startsWith('note [Project layout]'))).toBeLessThan(transcript.findIndex((line) => line.startsWith('note [Planned project]')));
   });
 
-  it('does not offer the monorepo option for a library', async () => {
+  it('asks a library about a workspace rather than a monorepo', async () => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'toolkit');
     const { prompter, transcript } = createScriptedPrompter((question) => {
@@ -484,14 +524,15 @@ describe('runCreate', () => {
         return 'library';
       }
 
-      return answerProject({ multiselect: ['monorepo'] })(question);
+      return answerProject({ layout: 'monorepo' })(question);
     });
 
     fixtures.push(fixture);
 
     await expect(runCreate({ directory: destination, version: '0.1.0', prompter, ...noopLifecycle })).resolves.toBe('complete');
 
-    expect(transcript.some((line) => line.includes('Which options should the project use?'))).toBe(false);
+    expect(transcript).not.toContain('? How should the app be structured?');
+    expect(transcript).toContain('? How should the library be structured?');
     expect(await readProjectConfig(destination)).toMatchObject({ targets: [{ path: '.', kind: 'library' }] });
   });
 
@@ -523,13 +564,13 @@ describe('runCreate', () => {
     expect(transcript.find((line) => line.startsWith('note [Planned project]'))).not.toContain('Initialize Git');
   });
 
-  it('writes nothing when project creation is declined', async () => {
+  it('writes nothing when a question is cancelled', async () => {
     const fixture = await createFixture({});
     const destination = join(fixture.root, 'site');
     const { prompter } = createScriptedPrompter((question) => {
-      if (question.kind === 'confirm') {
+      if (question.message === agentsPrompt) {
 
-        return false;
+        return 'cancel';
       }
 
       return answerProject({ text: 'site' })(question);

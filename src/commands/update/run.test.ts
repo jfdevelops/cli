@@ -6,6 +6,7 @@ import { readProjectConfig } from '../../config/read.js';
 import { writeProjectConfig } from '../../config/write.js';
 import { hashContent } from '../../plan/hash.js';
 import { createFixture, type FixtureFiles } from '../../testing/fixture.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createScriptedPrompter } from '../../testing/prompter.js';
 import { openTestSharedSkills } from '../../testing/shared-skills.js';
 import { createWorkspaceFiles } from '../create/workspace.js';
@@ -16,14 +17,9 @@ import { createScriptConflictResolver, type ScriptResolution } from './scripts.j
 const fixtures: Array<{ remove: () => Promise<void> }> = [];
 const openSharedSkills = openTestSharedSkills();
 
-function createPrompter(shouldConfirm = true) {
+function createPrompter() {
 
   return createScriptedPrompter((question) => {
-    if (question.kind === 'confirm') {
-
-      return shouldConfirm;
-    }
-
     if (question.kind === 'multiselect') {
 
       return question.initialValues ?? [];
@@ -123,12 +119,30 @@ writeFileSync('handoff.json', JSON.stringify(process.argv.slice(2)));
     await expect(runUpdate({ openSharedSkills, directory: root, version: '0.2.0', prompter: createPrompter().prompter, installPackage: async () => undefined })).resolves.toBe('cancelled');
   });
 
-  it('leaves the project unchanged when upgrading is declined', async () => {
+  it('upgrades and refreshes without asking, forwarding answers given as flags or defaults', async () => {
     const { root } = await createProject();
     const actions: string[] = [];
+    const handoffs: string[][] = [];
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not ask');
+    });
 
-    await expect(runUpdate({ openSharedSkills, directory: root, version: '0.2.0', prompter: createPrompter(false).prompter, installPackage: async () => void actions.push('install'), runInstalledUpdate: async () => void actions.push('refresh') })).resolves.toBe('cancelled');
-    expect(actions).toEqual([]);
+    await expect(runUpdate({
+      openSharedSkills,
+      directory: root,
+      version: '0.2.0',
+      prompter: answerWithDefaults(prompter),
+      conflicts: 'keep',
+      isRemovingMissing: true,
+      installPackage: async () => void actions.push('install'),
+      runInstalledUpdate: async (_directory, extraArguments) => {
+        actions.push('refresh');
+        handoffs.push(extraArguments);
+      },
+    })).resolves.toBe('complete');
+    expect(actions).toEqual(['install', 'refresh']);
+    expect(handoffs).toEqual([['--conflicts', 'keep', '--remove-missing', '--yes']]);
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
   });
 
   it('does not refresh the project after a failed CLI installation', async () => {
@@ -265,7 +279,7 @@ describe('createScriptConflictResolver', () => {
   const conflict = { manifestPath: 'package.json', name: 'build', current: 'old-build', generated: 'tsc' };
 
   it('asks about each conflict, defaulting to keeping the project script', async () => {
-    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'select' ? (question.initialValue ?? '') : true));
+    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'select' ? (question.initialValue ?? '') : ''));
 
     await expect(createScriptConflictResolver(prompter)(conflict)).resolves.toBe('keep');
     expect(transcript).toContain(`? The "build" script in package.json differs from the CLI's. Which should be kept?`);
@@ -273,10 +287,12 @@ describe('createScriptConflictResolver', () => {
 
   it('recommends removing a script a Vite+ task replaces, and keeps it under a merge policy', async () => {
     const removal = { manifestPath: 'packages/core/package.json', name: 'build', current: 'tsc' };
-    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'select' ? (question.initialValue ?? '') : true));
+    const { prompter, transcript } = createScriptedPrompter((question) => (question.kind === 'select' ? (question.initialValue ?? '') : ''));
 
     await expect(createScriptConflictResolver(prompter)(removal)).resolves.toBe('replace');
     expect(transcript.some((line) => line.includes('Remove the script?'))).toBe(true);
+
+    await expect(createScriptConflictResolver(answerWithDefaults(prompter))(removal)).resolves.toBe('keep');
 
     const silent = createScriptedPrompter(() => {
       throw new Error('A policy must not prompt');

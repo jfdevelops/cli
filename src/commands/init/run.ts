@@ -23,13 +23,16 @@ import { renderPlanTree, reportApplyResult, resolveConflicts } from '../review.j
 import { createInitConfig } from './config.js';
 import { confirmIntegrations, filterAddonSkills, resolveIntegrations } from './integrations.js';
 import { findMissingSourceSkills, resolveSkills, selectSkills } from './skills.js';
-import { confirmTargets, resolveTargets } from './targets.js';
+import { chooseTargets } from './targets.js';
 
+/** Answers given as flags. Each one that is set is used as is; the rest are asked, or take their defaults. */
 export type InitAnswers = {
   packageManager?: PackageManagerName;
   agents?: AgentName[];
   addons?: string[];
   skills?: string[];
+  // Kinds by target path, overriding detection.
+  targets?: Map<string, 'app' | 'library'>;
 };
 
 export type InitOptions = {
@@ -37,7 +40,8 @@ export type InitOptions = {
   version: string;
   prompter: Prompter;
   answers?: InitAnswers;
-  nonInteractive?: { conflicts: ConflictResolution };
+  // Applied to every conflict with an existing file instead of asking about each.
+  conflicts?: ConflictResolution;
   installDependency?: DependencyInstaller;
   openSharedSkills?: OpenSharedSkills;
 };
@@ -52,12 +56,7 @@ function hasDependency(project: ProjectDetection, packageName: string) {
   return packageName in { ...dependencies, ...devDependencies, ...optionalDependencies };
 }
 
-async function choosePackageManager(
-  project: ProjectDetection,
-  prompter: Prompter,
-  requested: PackageManagerName | undefined,
-  isNonInteractive: boolean,
-) {
+async function choosePackageManager(project: ProjectDetection, prompter: Prompter, requested: PackageManagerName | undefined) {
   if (project.packageManager) {
     if (requested && requested !== project.packageManager.name) {
       throw new Error(`This project uses ${project.packageManager.name}; --package-manager ${requested} does not match.`);
@@ -66,18 +65,18 @@ async function choosePackageManager(
     return project.packageManager.name;
   }
 
-  if (requested) {
+  // A recorded package manager is the project's earlier answer, so it is not asked again.
+  const answer = requested ?? project.config?.project.packageManager;
 
-    return requested;
-  }
+  if (answer) {
 
-  if (isNonInteractive) {
-    throw new Error(`Missing --package-manager. Use one of: ${packageManagers.join(', ')}.`);
+    return answer;
   }
 
   return prompter.select({
     message: 'Which package manager does this project use?',
     choices: packageManagers.map((name) => ({ value: name, label: name })),
+    flag: `--package-manager <${packageManagers.join('|')}>`,
   });
 }
 
@@ -101,13 +100,12 @@ async function adoptProject({
   directory,
   version,
   prompter,
-  answers,
-  nonInteractive,
+  answers = {},
+  conflicts,
   installDependency = installDevelopmentDependency,
   openSharedSkills = openSharedSkillsFromMain,
 }: InitOptions): Promise<InitStatus> {
   const project = await detectProject(directory);
-  const isNonInteractive = Boolean(nonInteractive);
   const checkout = await openSharedSkills();
 
   try {
@@ -115,13 +113,15 @@ async function adoptProject({
       prompter.warn(warning);
     }
 
-    const packageManager = await choosePackageManager(project, prompter, answers?.packageManager, isNonInteractive);
-    const targets = isNonInteractive ? resolveTargets(project.targets, prompter) : await confirmTargets(project.targets, prompter);
+    const packageManager = await choosePackageManager(project, prompter, answers.packageManager);
+    const targets = await chooseTargets(project.targets, answers.targets ?? new Map(), prompter, project.config?.targets);
     const scopes = ['.', ...targets.map((target) => target.path)];
     const integrations = await detectIntegrations(project.root, scopes);
-    const addons = isNonInteractive
-      ? resolveIntegrations(integrations, project.config?.addons ?? [], answers?.addons, prompter)
-      : await confirmIntegrations(integrations, project.config?.addons ?? [], prompter);
+    // Flags answer a question outright; without them, a terminal asks and --yes takes the defaults.
+    const addons =
+      answers.addons !== undefined || !prompter.isInteractive
+        ? resolveIntegrations(integrations, project.config?.addons ?? [], answers.addons, prompter)
+        : await confirmIntegrations(integrations, project.config?.addons ?? [], prompter);
     const discoveredCatalog = await buildSkillCatalogWithSharedSkills(project.root, scopes, checkout);
     const catalog = filterAddonSkills(discoveredCatalog, integrations, addons);
 
@@ -136,13 +136,16 @@ async function adoptProject({
       prompter.warn(`${skill.name} is enabled but ${skill.source.package} is not installed; its files are left as they are.`);
     }
 
-    const selectedSkills = isNonInteractive
-      ? resolveSkills(catalog, enabledSkills, answers?.skills, prompter)
-      : await selectSkills(catalog, enabledSkills, prompter);
+    const selectedSkills =
+      answers.skills !== undefined || !prompter.isInteractive
+        ? resolveSkills(catalog, enabledSkills, answers.skills, prompter, Boolean(project.config))
+        : await selectSkills(catalog, enabledSkills, prompter);
     const detectedAgents = detectAgents(project.root);
-    const agents = isNonInteractive
-      ? (answers?.agents ?? [...agentNames])
-      : await chooseAgents(prompter, project.config?.agents ?? (detectedAgents.length > 0 ? detectedAgents : [...agentNames]));
+    const agents =
+      answers.agents ??
+      (prompter.isInteractive
+        ? await chooseAgents(prompter, project.config?.agents ?? (detectedAgents.length > 0 ? detectedAgents : [...agentNames]))
+        : (project.config?.agents ?? [...agentNames]));
     const missingSourceNames = new Set(missingSourceSkills.map((skill) => skill.name));
     const ownerNames = new Set([...selectedSkills, ...enabledSkills].map((skill) => skill.name).filter((name) => !missingSourceNames.has(name)));
     const files = (await Promise.all(selectedSkills.map((skill) => createSkillInstallFiles(skill, agents)))).flat();
@@ -184,12 +187,7 @@ async function adoptProject({
 
     prompter.note(plannedChanges.join('\n'), 'Planned changes');
 
-    const resolutions = await resolveConflicts(plan, prompter, nonInteractive?.conflicts);
-
-    if (!nonInteractive && !(await prompter.confirm({ message: 'Apply these changes?', initialValue: true }))) {
-      throw new PromptCancelledError('Declined');
-    }
-
+    const resolutions = await resolveConflicts(plan, prompter, conflicts);
     const result = await applyChangePlan({ projectRoot: project.root, plan, resolutions });
 
     let dependencyError: unknown;
@@ -221,9 +219,9 @@ async function adoptProject({
 }
 
 /**
- * Adopts an existing project: detects it, confirms targets and skills, previews every change and
- * conflict, then applies the approved plan and records it in jfdevelops.json. Nothing is written
- * before the final confirmation.
+ * Adopts an existing project: detects it, settles targets, integrations, skills, and agents from flags or questions,
+ * shows the planned changes, asks only about conflicts with existing files, then applies the plan and records it in
+ * jfdevelops.json.
  */
 export async function runInit(options: InitOptions): Promise<InitStatus> {
   const { prompter } = options;

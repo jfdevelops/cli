@@ -14,12 +14,12 @@ import { openTestSharedSkills } from '../../testing/shared-skills.js';
 import { createSkillDocument, createSkillPackage } from '../../testing/skill-package.js';
 import { runInit } from '../init/run.js';
 import { runSkillsStatus } from '../skills/status.js';
-import { runAdd, runAddList } from './run.js';
+import { runAdd, runAddList, type AddOptions } from './run.js';
 
 const fixtures: Array<{ remove: () => Promise<void> }> = [];
 const openSharedSkills = openTestSharedSkills();
 
-// Accepts defaults and confirms, unless a handler overrides the question.
+// Accepts defaults, unless a handler overrides the question.
 function answer(overrides: (question: Question) => ReturnType<Respond> | undefined = () => undefined): Respond {
 
   return (question) => {
@@ -33,11 +33,6 @@ function answer(overrides: (question: Question) => ReturnType<Respond> | undefin
     if (question.kind === 'multiselect') {
 
       return question.initialValues ?? [];
-    }
-
-    if (question.kind === 'confirm') {
-
-      return true;
     }
 
     if (question.kind === 'text') {
@@ -106,10 +101,26 @@ async function readText(projectRoot: string, path: string) {
 
 async function add(
   projectRoot: string,
-  options: { kind?: 'skill' | 'addon' | 'package'; name?: string; visibility?: 'private' | 'public'; installPackage?: PackageInstaller },
+  {
+    onPlanned,
+    ...options
+  }: Omit<Partial<AddOptions>, 'directory' | 'prompter' | 'openSharedSkills'> & {
+    // Runs once the planned changes are shown and before they are applied.
+    onPlanned?: () => void;
+  },
   respond = answer(),
 ) {
-  const { prompter, transcript } = createScriptedPrompter(respond);
+  const { prompter: scripted, transcript } = createScriptedPrompter(respond);
+  const prompter = {
+    ...scripted,
+    note: (message: string, title?: string) => {
+      scripted.note(message, title);
+
+      if (title === 'Planned changes') {
+        onPlanned?.();
+      }
+    },
+  };
   const status = await runAdd({ openSharedSkills, directory: projectRoot, prompter, ...options });
 
   return { status, transcript };
@@ -188,15 +199,40 @@ describe('add skill', () => {
     expect((await readProjectConfig(projectRoot))?.skills.find((skill) => skill.name === 'validate-forms')?.source.package).toBe('@other/forms');
   });
 
-  it('writes nothing when declined', async () => {
+  it('adds a named skill without asking', async () => {
     const projectRoot = await createInitializedProject(createAppFiles(), ['build-forms']);
+    const { status, transcript } = await add(projectRoot, { kind: 'skill', name: 'validate-forms' }, () => {
+      throw new Error('Must not ask');
+    });
+
+    expect(status).toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+  });
+
+  it('writes nothing when a conflict question is cancelled', async () => {
+    const projectRoot = await createInitializedProject({ ...createAppFiles(), '.claude/skills/validate-forms/SKILL.md': 'mine\n' }, ['build-forms']);
     const before = await readText(projectRoot, 'jfdevelops.json');
-    const { status, transcript } = await add(projectRoot, { kind: 'skill', name: 'validate-forms' }, answer((question) => (question.kind === 'confirm' ? false : undefined)));
+    const { status, transcript } = await add(projectRoot, { kind: 'skill', name: 'validate-forms' }, answer((question) => (question.message.startsWith('How should') ? 'cancel' : undefined)));
 
     expect(status).toBe('cancelled');
     expect(transcript.at(-1)).toBe('cancel: Add cancelled. No project files were changed.');
     expect(await readText(projectRoot, 'jfdevelops.json')).toBe(before);
     expect(existsSync(join(projectRoot, '.agents/skills/validate-forms'))).toBe(false);
+  });
+
+  it('takes the source from --source when several packages provide the skill', async () => {
+    const projectRoot = await createInitializedProject(
+      createAppFiles({
+        'package.json': { name: 'shop', private: true, packageManager: 'pnpm@10.28.1', dependencies: { next: '15.0.0', '@acme/forms': '1.0.0', '@other/forms': '1.0.0' } },
+        ...createSkillPackage('node_modules/@other/forms', { name: '@other/forms', version: '1.0.0', skills: ['validate-forms'] }),
+      }),
+      [],
+    );
+    const { status, transcript } = await add(projectRoot, { kind: 'skill', name: 'validate-forms', source: '@other/forms' });
+
+    expect(status).toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect((await readProjectConfig(projectRoot))?.skills.find((skill) => skill.name === 'validate-forms')?.source.package).toBe('@other/forms');
   });
 });
 
@@ -217,12 +253,12 @@ describe('add addon', () => {
     await writeFile(join(directory, 'node_modules', packageName, 'skills/convex-functions/SKILL.md'), createSkillDocument('convex-functions'));
   };
 
-  it('installs a missing addon after confirmation and offers its skills', async () => {
+  it('installs a missing addon without asking first and offers its skills', async () => {
     const projectRoot = await createInitializedProject(createAppFiles(), ['build-forms']);
     const { status, transcript } = await add(projectRoot, { kind: 'addon', name: 'convex', installPackage: installConvex });
 
     expect(status).toBe('complete');
-    expect(transcript).toContain('? Install convex in the project root with `pnpm add convex`?');
+    expect(transcript).toContain('info: Installing convex in the project root with `pnpm add convex`.');
     expect(transcript).toContain('? Select the addon skills to install');
     expect(existsSync(join(projectRoot, '.agents/skills/convex-functions/SKILL.md'))).toBe(true);
     expect(await readProjectConfig(projectRoot)).toMatchObject({ addons: [{ name: 'convex', options: {} }] });
@@ -270,7 +306,7 @@ describe('add addon', () => {
     const { status, transcript } = await add(projectRoot, { kind: 'addon', name: 'docs', installPackage: installDocs });
 
     expect(status).toBe('complete');
-    expect(transcript).toContain('? Install @jfdevelops/docs in the project root with `pnpm add --save-dev @jfdevelops/docs`?');
+    expect(transcript).toContain('info: Installing @jfdevelops/docs in the project root with `pnpm add --save-dev @jfdevelops/docs`.');
     expect(transcript).toContain('? Library name shown in the docs');
     expect(JSON.parse(await readText(projectRoot, 'package.json')).scripts).toEqual({ 'docs:generate': 'jfdevelops-docs generate', 'docs:check': 'custom check' });
     expect(await readText(projectRoot, '.gitignore')).toBe('node_modules/\n\n# Generated by @jfdevelops/docs\ndocs/docs.json\ndocs/**/meta.json\n');
@@ -340,7 +376,7 @@ describe('add addon', () => {
     const { status, transcript } = await add(projectRoot, { kind: 'addon', name: 'docs', installPackage: installDocs });
 
     expect(status).toBe('complete');
-    expect(transcript).toContain('? Install @jfdevelops/docs in the project root with `pnpm add --save-dev --workspace-root @jfdevelops/docs`?');
+    expect(transcript).toContain('info: Installing @jfdevelops/docs in the project root with `pnpm add --save-dev --workspace-root @jfdevelops/docs`.');
     expect(transcript.some((line) => line.startsWith('? Where should'))).toBe(false);
     expect(JSON.parse(await readText(projectRoot, 'package.json')).devDependencies).toEqual({ '@jfdevelops/docs': '0.1.0' });
   });
@@ -380,7 +416,7 @@ describe('add addon', () => {
     const { status, transcript } = await add(
       projectRoot,
       { kind: 'addon', name: 'convex', installPackage: installConvex },
-      answer((question) => (question.message === 'Apply these changes?' ? false : undefined)),
+      answer((question) => (question.message === 'Select the addon skills to install' ? 'cancel' : undefined)),
     );
 
     expect(status).toBe('cancelled');
@@ -402,7 +438,7 @@ describe('add addon', () => {
       },
     });
 
-    expect(transcript).toContain('? Install convex in the project root with `pnpm add --workspace-root convex`?');
+    expect(transcript).toContain('info: Installing convex in the project root with `pnpm add --workspace-root convex`.');
     expect(installs).toEqual([expect.objectContaining({ isWorkspaceRoot: true })]);
   });
 });
@@ -483,7 +519,7 @@ describe('add package', () => {
 
   it('registers directories outside the workspace patterns', async () => {
     const projectRoot = await createInitializedProject(createWorkspaceFiles(), []);
-    const { status } = await add(projectRoot, { kind: 'package', name: 'tools' }, answer((question) => (question.kind === 'text' ? 'libs/tools' : undefined)));
+    const { status } = await add(projectRoot, { kind: 'package', name: 'tools', path: 'libs/tools' });
 
     expect(status).toBe('complete');
     expect(await readText(projectRoot, 'pnpm-workspace.yaml')).toBe('# Workspace packages\npackages:\n  - packages/*\n  - libs/tools\n');
@@ -512,21 +548,10 @@ describe('add package', () => {
       { ...createWorkspaceFiles(), 'pnpm-workspace.yaml': 'packages:\n  - "{apps,tools}/*"\n  - packages/*\n' },
       [],
     );
-    const defaults: Array<string | undefined> = [];
+    const { status, transcript } = await add(projectRoot, { kind: 'package', name: 'utils' });
 
-    await add(
-      projectRoot,
-      { kind: 'package', name: 'utils' },
-      answer((question) => {
-        if (question.kind === 'text') {
-          defaults.push(question.defaultValue);
-        }
-
-        return question.kind === 'confirm' ? false : undefined;
-      }),
-    );
-
-    expect(defaults).toEqual(['packages/utils']);
+    expect(status).toBe('complete');
+    expect(transcript).toContain('outro: Created utils in packages/utils. Run pnpm install to link it into the workspace.');
   });
 
   it('does not record a package whose scaffold failed, so it can be retried', async () => {
@@ -534,21 +559,18 @@ describe('add package', () => {
     // A file appearing between the preview and applying makes that write fail.
     const { status, transcript } = await add(
       projectRoot,
-      { kind: 'package', name: '@acme/utils' },
-      answer((question) => {
-        if (question.message === 'Apply these changes?') {
+      {
+        kind: 'package',
+        name: '@acme/utils',
+        onPlanned: () => {
           mkdirSync(join(projectRoot, 'packages/utils'), { recursive: true });
           writeFileSync(join(projectRoot, 'packages/utils/package.json'), '{}\n');
-
-          return true;
-        }
-
-        return undefined;
-      }),
+        },
+      },
     );
 
     expect(status).toBe('incomplete');
-    expect(transcript.at(-1)).toBe('outro: Finished with errors. Remove what was created in packages/utils, then run jfdevelops add package @acme/utils --public again.');
+    expect(transcript.at(-1)).toBe('outro: Finished with errors. Remove what was created in packages/utils, then run jfdevelops add package @acme/utils --path packages/utils --public again.');
     expect((await readProjectConfig(projectRoot))?.targets.map((target) => target.path)).not.toContain('packages/utils');
   });
 });
@@ -558,17 +580,14 @@ describe('failed skill additions', () => {
     const projectRoot = await createInitializedProject(createAppFiles(), ['build-forms']);
     const { status, transcript } = await add(
       projectRoot,
-      { kind: 'skill', name: 'validate-forms' },
-      answer((question) => {
-        if (question.message === 'Apply these changes?') {
+      {
+        kind: 'skill',
+        name: 'validate-forms',
+        onPlanned: () => {
           mkdirSync(join(projectRoot, '.claude/skills/validate-forms'), { recursive: true });
           writeFileSync(join(projectRoot, '.claude/skills/validate-forms/SKILL.md'), 'mine\n');
-
-          return true;
-        }
-
-        return undefined;
-      }),
+        },
+      },
     );
 
     expect(status).toBe('incomplete');

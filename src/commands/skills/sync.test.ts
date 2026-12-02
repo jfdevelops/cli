@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readProjectConfig } from '../../config/read.js';
 import { hashContent } from '../../plan/hash.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createFixture, type FixtureFiles } from '../../testing/fixture.js';
 import { createScriptedPrompter, type Question, type Respond } from '../../testing/prompter.js';
 import { openTestSharedSkills } from '../../testing/shared-skills.js';
@@ -17,7 +18,7 @@ const fixtures: Array<{ remove: () => Promise<void> }> = [];
 const formsPackage = 'node_modules/@acme/forms';
 const openSharedSkills = openTestSharedSkills();
 
-// Accepts defaults and confirms, unless a handler overrides the question.
+// Accepts defaults, unless a handler overrides the question.
 function answer(overrides: (question: Question) => ReturnType<Respond> | undefined = () => undefined): Respond {
 
   return (question) => {
@@ -31,11 +32,6 @@ function answer(overrides: (question: Question) => ReturnType<Respond> | undefin
     if (question.kind === 'multiselect') {
 
       return question.initialValues ?? [];
-    }
-
-    if (question.kind === 'confirm') {
-
-      return true;
     }
 
     if (question.kind === 'text') {
@@ -258,6 +254,26 @@ describe('runSkillsSync', () => {
     await expect(runSkillsSync({ directory: projectRoot, openSharedSkills, prompter: repeat.prompter })).resolves.toBe('unchanged');
   });
 
+  it('keeps skills whose source package is gone when it cannot ask, and removes them with the flag', async () => {
+    const projectRoot = await createInitializedProject();
+
+    await rm(join(projectRoot, formsPackage), { recursive: true });
+
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not prompt');
+    });
+
+    await runSkillsSync({ directory: projectRoot, openSharedSkills, prompter: answerWithDefaults(prompter) });
+    expect(existsSync(join(projectRoot, '.agents/skills/build-forms/SKILL.md'))).toBe(true);
+    expect((await readProjectConfig(projectRoot))?.skills.map((skill) => skill.name)).toContain('build-forms');
+    expect(transcript).toContain('warn: Kept skills whose source package is no longer installed: build-forms. Pass --remove-missing to remove them.');
+
+    // The flag answers the question in a terminal too.
+    await expect(runSkillsSync({ directory: projectRoot, openSharedSkills, prompter, isRemovingMissing: true })).resolves.toBe('complete');
+    expect(existsSync(join(projectRoot, '.agents/skills/build-forms'))).toBe(false);
+    expect((await readProjectConfig(projectRoot))?.skills.map((skill) => skill.name)).not.toContain('build-forms');
+  });
+
   it('asks which version to use when several are installed', async () => {
     const fixture = await createFixture({
       'package.json': { name: 'monorepo', private: true, packageManager: 'pnpm@10.28.1', dependencies: { '@acme/forms': '1.0.0' } },
@@ -284,26 +300,59 @@ describe('runSkillsSync', () => {
     expect((await readProjectConfig(fixture.root))?.skills.find((skill) => skill.name === 'build-forms')?.source.version).toBe('2.0.0');
   });
 
-  it('writes nothing when declined', async () => {
+  it('applies unedited updates without asking', async () => {
+    const projectRoot = await createInitializedProject();
+
+    await upgradeForms(projectRoot);
+
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not ask');
+    });
+
+    await expect(runSkillsSync({ directory: projectRoot, openSharedSkills, prompter })).resolves.toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(await readText(projectRoot, '.agents/skills/build-forms/SKILL.md')).toContain('v2');
+  });
+
+  it('writes nothing when a conflict question is cancelled', async () => {
     const projectRoot = await createInitializedProject();
     const before = await readText(projectRoot, 'jfdevelops.json');
 
     await upgradeForms(projectRoot);
+    await writeFile(join(projectRoot, '.agents/skills/build-forms/SKILL.md'), 'local edit');
 
-    const { prompter, transcript } = createScriptedPrompter(answer((question) => (question.kind === 'confirm' ? false : undefined)));
+    const { prompter, transcript } = createScriptedPrompter(answer((question) => (question.message.startsWith('How should') ? 'cancel' : undefined)));
 
     await expect(runSkillsSync({ directory: projectRoot, openSharedSkills, prompter })).resolves.toBe('cancelled');
     expect(transcript.at(-1)).toBe('cancel: Sync cancelled. No skill copies were changed.');
     expect(await readText(projectRoot, 'jfdevelops.json')).toBe(before);
-    expect(await readText(projectRoot, '.agents/skills/build-forms/SKILL.md')).not.toContain('v2');
+    expect(await readText(projectRoot, '.agents/skills/build-forms/SKILL.md')).toBe('local edit');
+  });
+
+  it('applies a conflict policy without asking', async () => {
+    const projectRoot = await createInitializedProject();
+
+    await upgradeForms(projectRoot);
+    await writeFile(join(projectRoot, '.agents/skills/build-forms/SKILL.md'), 'local edit');
+
+    const { prompter, transcript } = createScriptedPrompter(() => {
+      throw new Error('Must not ask');
+    });
+
+    await expect(runSkillsSync({ directory: projectRoot, openSharedSkills, prompter, conflicts: 'overwrite' })).resolves.toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(await readText(projectRoot, '.agents/skills/build-forms/SKILL.md')).toContain('v2');
   });
 });
 
 describe('runSkillsUpdate', () => {
-  it('explains that completed package upgrades remain after declining the skill file review', async () => {
+  it('explains that completed package upgrades remain after cancelling the skill file review', async () => {
     const projectRoot = await createInitializedProject();
+
+    await writeFile(join(projectRoot, '.agents/skills/build-forms/SKILL.md'), 'local edit');
+
     const before = await readText(projectRoot, '.agents/skills/build-forms/SKILL.md');
-    const { prompter, transcript } = createScriptedPrompter(answer((question) => question.message === 'Apply these changes?' ? false : undefined));
+    const { prompter, transcript } = createScriptedPrompter(answer((question) => (question.message.startsWith('How should') ? 'cancel' : undefined)));
 
     await expect(runSkillsUpdate({
       directory: projectRoot,
@@ -423,13 +472,14 @@ describe('runSkillsUpdate', () => {
     expect((await readProjectConfig(projectRoot))?.skills.map((skill) => skill.name)).toContain('jf-docs');
   });
 
-  it('does not install packages when the update is declined', async () => {
+  it('installs source packages without asking', async () => {
     const projectRoot = await createInitializedProject();
     const installs: string[] = [];
-    const { prompter } = createScriptedPrompter(answer((question) => question.kind === 'confirm' ? false : undefined));
+    const { prompter, transcript } = createScriptedPrompter(answer());
 
-    await expect(runSkillsUpdate({ directory: projectRoot, openSharedSkills, prompter, installPackage: async (options) => void installs.push(options.packageName) })).resolves.toBe('cancelled');
-    expect(installs).toEqual([]);
+    await runSkillsUpdate({ directory: projectRoot, openSharedSkills, prompter, installPackage: async (options) => void installs.push(options.packageName) });
+    expect(installs).toContain('@acme/forms@latest');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
   });
 
   it('keeps unselected skills untouched even when they share the updated source package', async () => {

@@ -64,21 +64,16 @@ try {
   // Shared convention skills come from jfdevelops/skills main via sync, not add --list.
   expectCli(['add', '--list', '--directory', 'project'], { status: 0, output: ['None available from installed packages', 'convex'] });
 
-  // Interactive commands refuse to run rather than waiting for input that cannot arrive.
-  for (const [args, name] of [
-    [['create'], 'create'],
-    [['create', 'skills'], 'create skills'],
-    [['init', 'project'], 'init'],
-    [['update', 'project'], 'update'],
-    [['skills', 'update'], 'skills update'],
-    [['add', '--directory', 'project'], 'add'],
-    [['add', 'skill', 'jf-git', '--directory', 'project'], 'add'],
-    [['skills', 'sync', 'project'], 'skills sync'],
+  // Without a terminal every question takes its default, and one without a default fails by naming what to pass.
+  for (const [args, answer] of [
+    [['create'], '--kind <app|library>'],
+    [['init', 'project'], '--targets .=<app|library>'],
+    [['add', '--directory', 'project'], 'an addon name: jfdevelops add addon <name>'],
   ]) {
-    expectCli(args, { status: 1, output: [`jfdevelops ${name} is interactive`] });
+    expectCli(args, { status: 1, output: [`Pass ${answer}`] });
   }
 
-  assert.deepEqual((await readdir(project)).sort(), ['jfdevelops.json', 'package.json'], 'Commands changed the project without confirmation');
+  assert.deepEqual((await readdir(project)).sort(), ['jfdevelops.json', 'package.json'], 'A command changed the project after failing to resolve an answer');
   console.log(`Verified the packed ${manifest.name}@${manifest.version} executable and its non-interactive behavior.`);
 } finally {
   await rm(workspace, { recursive: true, force: true });

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readProjectConfig } from '../../config/read.js';
 import { createFixture, type FixtureFiles } from '../../testing/fixture.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { createScriptedPrompter, type Question, type Respond } from '../../testing/prompter.js';
 import { openTestSharedSkills } from '../../testing/shared-skills.js';
 import { createSkillPackage } from '../../testing/skill-package.js';
@@ -54,11 +55,6 @@ function answer(skills: string[], overrides: (question: Question) => ReturnType<
       return question.choices.filter((choice) => skills.includes(choice.label)).map((choice) => choice.value);
     }
 
-    if (question.kind === 'confirm') {
-
-      return true;
-    }
-
     if (question.kind === 'text') {
 
       return question.defaultValue ?? '';
@@ -91,7 +87,7 @@ afterEach(async () => {
 });
 
 describe('runInit', () => {
-  it('installs every available skill when run non-interactively without --skills', async () => {
+  it('installs every available skill when answering by defaults without --skills', async () => {
     const projectRoot = await createProject(createProjectFiles());
     const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
 
@@ -99,9 +95,9 @@ describe('runInit', () => {
       runTestInit({
         directory: projectRoot,
         version: '0.1.0',
-        prompter,
+        prompter: answerWithDefaults(prompter),
         answers: { agents: ['claude-code'] },
-        nonInteractive: { conflicts: 'keep' },
+        conflicts: 'keep',
       }),
     ).resolves.toBe('complete');
 
@@ -246,16 +242,72 @@ describe('runInit', () => {
     expect((await readProjectConfig(projectRoot))?.agents).toEqual(['cursor']);
   });
 
-  it('writes nothing when cancelled or declined', async () => {
-    const projectRoot = await createProject(createProjectFiles());
+  it('writes nothing when a question is cancelled', async () => {
+    const projectRoot = await createProject(createProjectFiles({ '.claude/skills/build-forms/SKILL.md': 'my own version\n' }));
     const cancelled = createScriptedPrompter(answer([], (question) => (question.kind === 'multiselect' ? 'cancel' : undefined)));
-    const declined = createScriptedPrompter(answer(['build-forms'], (question) => (question.kind === 'confirm' && question.message === 'Apply these changes?' ? false : undefined)));
+    const cancelledConflict = createScriptedPrompter(answer(['build-forms'], (question) => (question.message.startsWith('How should') ? 'cancel' : undefined)));
 
     await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: cancelled.prompter })).resolves.toBe('cancelled');
-    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: declined.prompter })).resolves.toBe('cancelled');
-    expect(declined.transcript).toContain('cancel: Init cancelled. No files were changed.');
+    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: cancelledConflict.prompter })).resolves.toBe('cancelled');
+    expect(cancelledConflict.transcript).toContain('cancel: Init cancelled. No files were changed.');
     expect(existsSync(join(projectRoot, 'AGENTS.md'))).toBe(false);
     expect(existsSync(join(projectRoot, 'jfdevelops.json'))).toBe(false);
+  });
+
+  it('uses answers given as flags without asking them', async () => {
+    const projectRoot = await createProject({
+      'package.json': { name: 'tools', private: true, dependencies: { '@acme/forms': '1.0.0' } },
+      ...createSkillPackage('node_modules/@acme/forms', { name: '@acme/forms', version: '1.0.0', skills: ['build-forms'] }),
+    });
+    const { prompter, transcript } = createScriptedPrompter(answer([]));
+
+    await expect(
+      runTestInit({
+        directory: projectRoot,
+        version: '0.1.0',
+        prompter,
+        answers: { packageManager: 'npm', targets: new Map([['.', 'library']]), skills: ['build-forms'], agents: ['codex'], addons: [] },
+      }),
+    ).resolves.toBe('complete');
+    expect(transcript.filter((line) => line.startsWith('?'))).toEqual([]);
+    expect(await readProjectConfig(projectRoot)).toMatchObject({ project: { packageManager: 'npm' }, targets: [{ path: '.', kind: 'library' }], agents: ['codex'] });
+  });
+
+  it('names the flag for a question without a default when answering by defaults', async () => {
+    const projectRoot = await createProject({ 'package.json': { name: 'tools', private: true } });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+
+    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: answerWithDefaults(prompter) })).resolves.toBe('failed');
+    expect(transcript.find((line) => line.startsWith('error:'))).toContain('Pass --package-manager <pnpm|npm|yarn|bun>');
+    expect(existsSync(join(projectRoot, 'jfdevelops.json'))).toBe(false);
+  });
+
+  it('picks one of several versions of a package with package@version:name', async () => {
+    const projectRoot = await createProject({
+      'package.json': { name: 'monorepo', private: true, packageManager: 'pnpm@10.28.1', devDependencies: { '@acme/forms': '1.0.0' } },
+      'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+      'packages/ui/package.json': { name: '@acme/ui', version: '1.0.0', exports: './index.js', devDependencies: { '@acme/forms': '2.0.0' } },
+      ...createSkillPackage('node_modules/@acme/forms', { name: '@acme/forms', version: '1.0.0', skills: ['build-forms'] }),
+      ...createSkillPackage('packages/ui/node_modules/@acme/forms', { name: '@acme/forms', version: '2.0.0', skills: ['build-forms'] }),
+    });
+    const ambiguous = createScriptedPrompter(() => 'cancel');
+
+    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: answerWithDefaults(ambiguous.prompter), answers: { skills: ['@acme/forms:build-forms'] } })).resolves.toBe('failed');
+    expect(ambiguous.transcript.find((line) => line.startsWith('error:'))).toContain('@acme/forms@2.0.0:build-forms');
+
+    const { prompter } = createScriptedPrompter(() => 'cancel');
+
+    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: answerWithDefaults(prompter), answers: { skills: ['@acme/forms@2.0.0:build-forms'] } })).resolves.toBe('complete');
+    expect((await readProjectConfig(projectRoot))?.skills.find((skill) => skill.name === 'build-forms')?.source.version).toBe('2.0.0');
+  });
+
+  it('keeps the recorded skills and agents when rerun by defaults', async () => {
+    const projectRoot = await createProject(createProjectFiles());
+
+    await runTestInit({ directory: projectRoot, version: '0.1.0', prompter: createScriptedPrompter(answer(['build-forms'], (question) => (question.message === agentsPrompt ? ['cursor'] : undefined))).prompter });
+    await expect(runTestInit({ directory: projectRoot, version: '0.1.0', prompter: answerWithDefaults(createScriptedPrompter(() => 'cancel').prompter) })).resolves.toBe('unchanged');
+    expect((await readProjectConfig(projectRoot))?.skills.map((skill) => skill.name)).not.toContain('validate-forms');
+    expect((await readProjectConfig(projectRoot))?.agents).toEqual(['cursor']);
   });
 
   it('asks how to handle existing files and keeps them when chosen', async () => {

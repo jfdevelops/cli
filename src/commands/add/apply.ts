@@ -4,12 +4,13 @@ import type { ManagedFile, ProjectConfig } from '../../config/schema.js';
 import { writeProjectConfig } from '../../config/write.js';
 import { createInstructionEdits } from '../../instructions/edits.js';
 import { createChangePlan, type DesiredFile, type FileEdit } from '../../plan/create.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import type { Prompter } from '../../prompts/prompter.js';
 import { getConfiguredAgents } from '../../skills/agents.js';
 import type { CatalogSkill } from '../../skills/catalog.js';
 import { createSkillInstallFiles } from '../../skills/files.js';
 import { describeEnabledSkills } from '../../skills/listing.js';
-import { confirmAndApply } from '../confirm-and-apply.js';
+import { previewAndApply } from '../preview-and-apply.js';
 import type { ProjectAdditions } from './additions.js';
 
 export type AddStatus = 'complete' | 'incomplete' | 'unchanged' | 'cancelled' | 'failed';
@@ -36,9 +37,10 @@ function toEnabledSkill(skill: CatalogSkill) {
 
 /**
  * Plans the requested additions on top of the current setup, installing only the added skills and
- * refreshing the AGENTS.md list, then previews, applies, and records them after confirmation.
+ * refreshing the AGENTS.md list, then previews, applies, and records them. Conflicts use the given policy, or are
+ * asked about when it is omitted.
  */
-export async function applyAdditions(additions: ProjectAdditions, changes: AdditionChanges, prompter: Prompter): Promise<AddStatus> {
+export async function applyAdditions(additions: ProjectAdditions, changes: AdditionChanges, prompter: Prompter, conflicts?: ConflictResolution): Promise<AddStatus> {
   const { project, config, catalog } = additions;
   const addedSkills = changes.skills ?? [];
   const agents = getConfiguredAgents(config);
@@ -74,7 +76,7 @@ export async function applyAdditions(additions: ProjectAdditions, changes: Addit
     return 'unchanged';
   }
 
-  const result = await confirmAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged, extraSteps: changes.extraSteps ?? [] });
+  const result = await previewAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged, extraSteps: changes.extraSteps ?? [], ...(conflicts ? { conflicts } : {}) });
 
   const failedPaths = new Set(result.failed.map((file) => file.path));
   const editPaths = new Set([...(changes.edits ?? []).map((edit) => edit.path), ...(changes.files ?? []).map((file) => file.path)]);

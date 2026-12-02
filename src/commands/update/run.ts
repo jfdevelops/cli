@@ -6,10 +6,12 @@ import { createChangePlan } from '../../plan/create.js';
 import type { PackageManagerName } from '../../detect/package-manager.js';
 import { detectProject } from '../../detect/project.js';
 import { runCommand } from '../../process/run.js';
+import type { ConflictResolution } from '../../plan/apply.js';
+import { answerWithDefaults } from '../../prompts/defaults.js';
 import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import { findInstalledPackage } from '../../skills/installed.js';
 import { openSharedSkillsFromMain, type OpenSharedSkills } from '../../skills/shared.js';
-import { confirmAndApply } from '../confirm-and-apply.js';
+import { previewAndApply } from '../preview-and-apply.js';
 import { runInit } from '../init/run.js';
 import { MissingConfigError, loadConfiguredProject } from '../skills/inspect.js';
 import { runSkillsUpdate } from '../skills/update.js';
@@ -25,6 +27,10 @@ type UpdateOptions = {
   isRefreshingProject?: boolean;
   /** Resolves every package.json script conflict this way instead of asking. */
   scriptConflicts?: ScriptResolution;
+  /** Applied to every conflict with a locally edited file instead of asking about each. */
+  conflicts?: ConflictResolution;
+  /** Removes every skill whose source package is gone instead of asking. */
+  isRemovingMissing?: boolean;
   installPackage?: PackageInstaller;
   installDependency?: DependencyInstaller;
   readPackageManagerVersion?: PackageManagerVersionReader;
@@ -63,9 +69,12 @@ async function installProject(directory: string, packageManager: PackageManagerN
 
 async function refreshProject(options: UpdateOptions): Promise<SkillsSyncStatus> {
   const { directory, version, prompter, openSharedSkills } = options;
+  const conflictOptions = options.conflicts ? { conflicts: options.conflicts } : {};
   const skillStatus = await runSkillsUpdate({
     directory,
     prompter,
+    ...conflictOptions,
+    isRemovingMissing: options.isRemovingMissing ?? false,
     ...(options.installPackage ? { installPackage: options.installPackage } : {}),
     ...(openSharedSkills ? { openSharedSkills } : {}),
   });
@@ -75,11 +84,12 @@ async function refreshProject(options: UpdateOptions): Promise<SkillsSyncStatus>
     return skillStatus;
   }
 
-  // Re-detect integrations and offer newly available required skills while preserving existing target metadata.
+  // Re-detect integrations and add newly required skills, keeping the recorded agents, targets, and skill choices.
   const initStatus = await runInit({
     directory,
     version,
-    prompter,
+    prompter: answerWithDefaults(prompter),
+    ...conflictOptions,
     ...(options.installDependency ? { installDependency: options.installDependency } : {}),
     ...(openSharedSkills ? { openSharedSkills } : {}),
   });
@@ -115,7 +125,14 @@ async function refreshProject(options: UpdateOptions): Promise<SkillsSyncStatus>
       return 'unchanged';
     }
 
-    const result = await confirmAndApply({ projectRoot: project.root, plan, prompter, isConfigChanged: true, extraSteps: ['Install dependencies after updating project tooling.'] });
+    const result = await previewAndApply({
+      projectRoot: project.root,
+      plan,
+      prompter,
+      isConfigChanged: true,
+      extraSteps: ['Install dependencies after updating project tooling.'],
+      ...conflictOptions,
+    });
 
     await writeProjectConfig(project.root, { ...config, managedFiles: [...result.managedFiles, ...untouched] });
 
@@ -166,14 +183,15 @@ export async function runUpdate(options: UpdateOptions): Promise<SkillsSyncStatu
       describePackageInstall(installOptions.packageManager, installOptions.packageName, installOptions.isDevelopment, installOptions.isWorkspaceRoot, installOptions.isExact),
       'Upgrade CLI',
     );
-    prompter.info('The latest CLI will review skill, integration, and generated tooling updates. Package upgrades remain installed if a later review is declined.');
-
-    if (!(await prompter.confirm({ message: 'Upgrade the CLI and review project updates?', initialValue: true }))) {
-      throw new PromptCancelledError('Declined');
-    }
+    prompter.info('The latest CLI then applies skill, integration, and generated tooling updates, asking only about conflicts with your edits.');
 
     await install(installOptions);
-    await runInstalled(project.root, options.scriptConflicts ? ['--scripts', options.scriptConflicts] : []);
+    await runInstalled(project.root, [
+      ...(options.scriptConflicts ? ['--scripts', options.scriptConflicts] : []),
+      ...(options.conflicts ? ['--conflicts', options.conflicts] : []),
+      ...(options.isRemovingMissing ? ['--remove-missing'] : []),
+      ...(prompter.isInteractive ? [] : ['--yes']),
+    ]);
     prompter.outro('CLI and project update finished.');
 
     return 'complete';

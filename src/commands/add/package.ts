@@ -6,6 +6,7 @@ import { parseDocument, YAMLSeq } from 'yaml';
 import { packageNameSchema, projectPathSchema } from '../../config/schema.js';
 import type { ProjectDetection } from '../../detect/project.js';
 import type { FileEdit } from '../../plan/create.js';
+import type { ConflictResolution } from '../../plan/apply.js';
 import type { Prompter } from '../../prompts/prompter.js';
 import { createWorkspacePackageFiles, projectOwner } from '../create/templates.js';
 import type { ProjectAdditions } from './additions.js';
@@ -82,6 +83,7 @@ async function chooseVisibility(additions: ProjectAdditions, name: string, promp
       { value: 'private', label: 'Private', hint: 'marked "private": true' },
     ],
     initialValue: hasApp ? 'private' : 'public',
+    flag: '--private or --public',
   });
 }
 
@@ -95,12 +97,19 @@ async function isOccupied(path: string) {
   return !(await stat(path)).isDirectory() || (await readdir(path)).length > 0;
 }
 
+type AddPackageOptions = {
+  visibility?: PackageVisibility;
+  // Package directory relative to the project root; defaults to the first workspace directory pattern.
+  path?: string;
+  conflicts?: ConflictResolution;
+};
+
 /**
  * Scaffolds a TypeScript library package inside the workspace, registers its directory when no
  * workspace pattern covers it, and records it as a library target. Without a visibility, asks
  * whether the package is private or public.
  */
-export async function addPackage(additions: ProjectAdditions, name: string, prompter: Prompter, visibility?: PackageVisibility): Promise<AddStatus> {
+export async function addPackage(additions: ProjectAdditions, name: string, prompter: Prompter, { visibility, path, conflicts }: AddPackageOptions = {}): Promise<AddStatus> {
   const { project, config } = additions;
   const { workspace } = project;
 
@@ -112,10 +121,7 @@ export async function addPackage(additions: ProjectAdditions, name: string, prom
     throw new Error(`Invalid package name: ${name}`);
   }
 
-  const answer = await prompter.text({
-    message: 'Where should the package be created?',
-    defaultValue: getDefaultDirectory(workspace, name.split('/').at(-1) ?? name),
-  });
+  const answer = path ?? getDefaultDirectory(workspace, name.split('/').at(-1) ?? name);
   const directory = normalizePattern(answer);
 
   if (!projectPathSchema.safeParse(directory).success) {
@@ -131,8 +137,8 @@ export async function addPackage(additions: ProjectAdditions, name: string, prom
   const files = createWorkspacePackageFiles(name, { isPrivate, hasBuildScript: true }).map((file) => ({ path: `${directory}/${file.path}`, owner: projectOwner, content: file.content }));
   const edits = isRegistered ? [] : [createRegistrationEdit(workspace, directory)];
   const targets = [...config.targets, { path: directory, kind: 'library' as const, template: 'typescript-library', options: {} }];
-  const editRetryHint = `Remove what was created in ${directory}, then run jfdevelops add package ${name} --${isPrivate ? 'private' : 'public'} again.`;
-  const status = await applyAdditions(additions, { files, edits, targets, editRetryHint }, prompter);
+  const editRetryHint = `Remove what was created in ${directory}, then run jfdevelops add package ${name} --path ${directory} --${isPrivate ? 'private' : 'public'} again.`;
+  const status = await applyAdditions(additions, { files, edits, targets, editRetryHint }, prompter, conflicts);
 
   if (status === 'complete') {
     prompter.outro(`Created ${name} in ${directory}. Run ${config.project.packageManager} install to link it into the workspace.`);

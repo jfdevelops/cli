@@ -25,6 +25,7 @@ export function createClackPrompter({ input, output }: ClackStreams = {}): Promp
   const outputOptions = withDefined({ output });
 
   return {
+    isInteractive: true,
     intro: (title) => clack.intro(title, outputOptions),
     outro: (message) => clack.outro(message, outputOptions),
     cancel: (message) => clack.cancel(message, outputOptions),
@@ -34,13 +35,12 @@ export function createClackPrompter({ input, output }: ClackStreams = {}): Promp
     success: (message) => clack.log.success(message, outputOptions),
     error: (message) => clack.log.error(message, outputOptions),
     text: async ({ message, defaultValue, placeholder }) =>
-      unwrap(await clack.text(withDefined({ message, defaultValue, placeholder: placeholder ?? defaultValue, ...streams }))),
+      unwrap(await clack.text(withDefined({ message, defaultValue, placeholder: placeholder ?? defaultValue, ...streams }))) ?? defaultValue ?? '',
     // Clack's option types are conditional on the value type, so prompts run with strings and narrow back
     // to the caller's value type, which only the provided choices can produce.
     select: async <Value extends string>({ message, choices, initialValue }: { message: string; choices: Choice<Value>[]; initialValue?: Value }) =>
       unwrap(await clack.select<string>(withDefined({ message, options: choices, initialValue, ...streams }))) as Value,
     multiselect: async <Value extends string>({ message, choices, initialValues }: { message: string; choices: Choice<Value>[]; initialValues?: Value[] }) =>
       unwrap(await clack.multiselect<string>(withDefined({ message, options: choices, initialValues, required: false, ...streams }))) as Value[],
-    confirm: async ({ message, initialValue }) => unwrap(await clack.confirm(withDefined({ message, initialValue, ...streams }))),
   };
 }

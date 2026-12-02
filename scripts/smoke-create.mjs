@@ -38,24 +38,19 @@ for (const role of ['AUTHOR', 'COMMITTER']) {
 }
 
 function createPrompter(combination, transcript) {
-  // Libraries are added one at a time, so each yes or no depends on how many names are left to give.
-  const pending = [...(combination.libraries ?? [])];
-  const packageAnswers = {
-    'Do you want to add a package?': () => pending.length > 0,
-    'Do you want to add a package? (this makes the project a workspace)': () => pending.length > 0,
-    'What do you want to name this package?': () => pending.shift(),
-    'Add another package?': () => pending.length > 0,
-  };
   const answers = {
     'What is the package name?': combination.name,
     'What kind of project are you creating?': combination.kind,
+    'How should the app be structured?': combination.monorepo ? 'monorepo' : 'single',
+    'How should the library be structured?': combination.libraries ? 'workspace' : 'single',
+    'Which libraries should the monorepo start with? (comma-separated, Enter for none)': (combination.libraries ?? []).join(','),
+    'Which packages should the workspace start with? (comma-separated)': (combination.libraries ?? []).join(','),
     'Which template should be used?': combination.template,
     'Which package manager should be used?': combination.packageManager,
     'Which formatter should be used?': combination.formatter,
-    'Initialize Git and create the foundation commit?': combination.shouldInitializeGit,
     'Git remote URL (optional, press Enter to skip)': combination.remoteUrl ?? '',
-    'Create this project?': true,
   };
+
   const record = (kind) => (message) => transcript.push(`${kind}: ${message}`);
 
   function answer({ message, defaultValue }) {
@@ -64,17 +59,13 @@ function createPrompter(combination, transcript) {
       return defaultValue;
     }
 
-    if (message in packageAnswers) {
-
-      return packageAnswers[message]();
-    }
-
     assert(message in answers, `Unexpected prompt: ${message}`);
 
     return answers[message];
   }
 
   return {
+    isInteractive: true,
     intro: record('intro'),
     outro: record('outro'),
     cancel: record('cancel'),
@@ -86,16 +77,10 @@ function createPrompter(combination, transcript) {
     text: async (question) => answer(question),
     select: async (question) => answer(question),
     multiselect: async ({ message, initialValues }) => {
-      if (message === 'Which coding agents should load the skills?') {
+      assert.equal(message, 'Which coding agents should load the skills?', `Unexpected prompt: ${message}`);
 
-        return initialValues ?? [];
-      }
-
-      assert.equal(message, 'Which options should the project use?', `Unexpected prompt: ${message}`);
-
-      return combination.monorepo ? ['monorepo'] : [];
+      return initialValues ?? [];
     },
-    confirm: async (question) => answer(question),
   };
 }
 
@@ -116,7 +101,14 @@ try {
 
     console.log(`\n=== ${combination.name}: ${combination.template}, ${combination.formatter}, ${combination.packageManager}`);
 
-    const status = await runCreate({ directory, version: manifest.version, prompter: createPrompter(combination, transcript), installDependency });
+    // Git has no question, so --no-git is passed as an answer, as on the command line.
+    const status = await runCreate({
+      directory,
+      version: manifest.version,
+      prompter: createPrompter(combination, transcript),
+      answers: { shouldInitializeGit: combination.shouldInitializeGit },
+      installDependency,
+    });
 
     assert.equal(status, 'complete', `${combination.name} finished as ${status}:\n${transcript.join('\n')}`);
 

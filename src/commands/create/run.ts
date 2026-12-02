@@ -34,7 +34,7 @@ import {
 } from './lifecycle.js';
 import { createTemplateFiles, projectTemplates, type FormatterName, type ProjectKind } from './templates.js';
 import { createWorkspaceFiles, createWorkspaceTargets, type WorkspaceLayout } from './workspace.js';
-import { chooseAppWorkspace, chooseLibraryWorkspace, createAppWorkspaceFromFlags, createLibraryWorkspaceFromFlags } from './workspace-prompt.js';
+import { chooseAppWorkspace, chooseLibraryWorkspace, type WorkspaceAnswers } from './workspace-prompt.js';
 
 const writtenActions = new Set<AppliedAction>(['create', 'update', 'edit', 'overwrite']);
 
@@ -58,8 +58,9 @@ function listFormatPaths(applied: Array<{ path: string; action: AppliedAction }>
   return applied.filter((file) => writtenActions.has(file.action) && canFormatCreatedPath(file.path)).map((file) => file.path);
 }
 
-export type CreateAnswers = {
-  kind: ProjectKind;
+/** Answers given as flags. Each one that is set is used as is; the rest are asked, or take their defaults. */
+export type CreateAnswers = WorkspaceAnswers & {
+  kind?: ProjectKind;
   templateName?: string;
   packageManager?: PackageManagerName;
   formatter?: FormatterName;
@@ -68,11 +69,6 @@ export type CreateAnswers = {
   remoteUrl?: string;
   monorepo?: boolean;
   workspace?: boolean;
-  namespace?: string;
-  appName?: string;
-  appsDirectory?: string;
-  packagesDirectory?: string;
-  packages?: string[];
 };
 
 export type CreateOptions = {
@@ -80,7 +76,8 @@ export type CreateOptions = {
   version: string;
   prompter: Prompter;
   answers?: CreateAnswers;
-  nonInteractive?: { conflicts: ConflictResolution };
+  // Applied to every conflict with an existing file instead of asking about each.
+  conflicts?: ConflictResolution;
   installDependency?: DependencyInstaller;
   formatProject?: ProjectFormatter;
   verifyProject?: ProjectVerifier;
@@ -130,157 +127,181 @@ function parseProjectArgument(argument: string | undefined): { name?: string; di
   return { ...(packageNameSchema.safeParse(name).success ? { name } : {}), directory: argument, suggestedName: name };
 }
 
-function resolveTemplateName(kind: ProjectKind, templateName: string | undefined) {
-  const templates = projectTemplates.filter((template) => template.kind === kind);
-  const selected = templateName ?? templates[0]?.name;
+function hasWorkspaceAnswers(answers: CreateAnswers) {
 
-  if (!selected || !templates.some((template) => template.name === selected)) {
-    throw new Error(
-      templateName
-        ? `Unknown template: ${templateName}. Use one of: ${templates.map((template) => template.name).join(', ')}.`
-        : `No template is available for ${kind} projects.`,
-    );
-  }
-
-  return selected;
+  return [answers.namespace, answers.appName, answers.appsDirectory, answers.packagesDirectory, answers.packages].some((answer) => answer !== undefined);
 }
 
-function resolveWorkspaceFromAnswers(projectName: string, answers: CreateAnswers): WorkspaceLayout | undefined {
-  if (answers.kind === 'app') {
-    if (answers.workspace) {
-      throw new Error('--workspace is only valid with --kind library.');
-    }
+async function chooseKind(prompter: Prompter, answers: CreateAnswers) {
+  if (answers.kind) {
 
-    return answers.monorepo
-      ? createAppWorkspaceFromFlags({
-          projectName,
-          ...(answers.namespace !== undefined ? { namespace: answers.namespace } : {}),
-          ...(answers.appName !== undefined ? { appName: answers.appName } : {}),
-          ...(answers.appsDirectory !== undefined ? { appsDirectory: answers.appsDirectory } : {}),
-          ...(answers.packagesDirectory !== undefined ? { packagesDirectory: answers.packagesDirectory } : {}),
-          ...(answers.packages !== undefined ? { packages: answers.packages } : {}),
-        })
-      : undefined;
+    return answers.kind;
   }
 
-  if (answers.monorepo) {
-    throw new Error('--monorepo is only valid with --kind app.');
+  // A layout flag only fits one kind, so it answers this question too.
+  if (answers.monorepo || answers.appName !== undefined || answers.appsDirectory !== undefined) {
+
+    return 'app';
   }
 
-  return answers.workspace
-    ? createLibraryWorkspaceFromFlags({
-        projectName,
-        ...(answers.namespace !== undefined ? { namespace: answers.namespace } : {}),
-        ...(answers.packagesDirectory !== undefined ? { packagesDirectory: answers.packagesDirectory } : {}),
-        ...(answers.packages !== undefined ? { packages: answers.packages } : {}),
-      })
-    : undefined;
-}
+  if (answers.workspace) {
 
-function resolveProjectFromAnswers(options: CreateOptions, answers: CreateAnswers): ProjectSelection {
-  const argument = parseProjectArgument(options.directory);
-  const projectName = argument.name ?? argument.suggestedName;
-
-  if (!projectName) {
-    throw new Error('Pass a project name or directory argument when creating a project non-interactively.');
+    return 'library';
   }
 
-  const nameResult = packageNameSchema.safeParse(projectName);
-
-  if (!nameResult.success) {
-    throw new Error(`Invalid package name: ${projectName}`);
-  }
-
-  if (answers.remoteUrl !== undefined && answers.shouldInitializeGit === false) {
-    throw new Error('--remote requires Git initialization; omit --no-git or pass --git.');
-  }
-
-  if (answers.remoteUrl !== undefined && !isGitRemoteUrl(answers.remoteUrl)) {
-    throw new Error(`That is not a Git remote URL: ${answers.remoteUrl}. Use an https://, ssh://, or git@host:path URL.`);
-  }
-
-  const directory = resolve(argument.directory ?? getDefaultDirectory(projectName));
-  const packageManager = answers.packageManager ?? 'pnpm';
-
-  if (!packageManagers.includes(packageManager)) {
-    throw new Error(`Unknown package manager: ${packageManager}. Use one of: ${packageManagers.join(', ')}.`);
-  }
-
-  return {
-    projectName,
-    directory,
-    kind: answers.kind,
-    workspace: resolveWorkspaceFromAnswers(projectName, answers),
-    templateName: resolveTemplateName(answers.kind, answers.templateName),
-    packageManager,
-    formatter: answers.formatter ?? 'prettier',
-    agents: answers.agents ?? [...agentNames],
-    shouldInitializeGit: answers.shouldInitializeGit ?? true,
-    ...(answers.remoteUrl !== undefined ? { remoteUrl: answers.remoteUrl } : {}),
-  };
-}
-
-async function chooseProject(options: CreateOptions): Promise<ProjectSelection> {
-  if (options.answers) {
-
-    return resolveProjectFromAnswers(options, options.answers);
-  }
-
-  const { prompter } = options;
-  const argument = parseProjectArgument(options.directory);
-  const projectName = argument.name ?? (await prompter.text({ message: 'What is the package name?', defaultValue: argument.suggestedName ?? 'my-project' })).trim();
-  const nameResult = packageNameSchema.safeParse(projectName);
-
-  if (!nameResult.success) {
-    throw new Error(`Invalid package name: ${projectName}`);
-  }
-
-  const directoryInput = argument.directory ?? (await prompter.text({ message: 'Where should the project be created?', defaultValue: getDefaultDirectory(projectName) }));
-  const directory = resolve(directoryInput);
-  const kind = await prompter.select<ProjectKind>({
+  return prompter.select<ProjectKind>({
     message: 'What kind of project are you creating?',
     choices: [
       { value: 'app', label: 'App', hint: 'deployable application' },
       { value: 'library', label: 'Library', hint: 'published or shared package' },
     ],
+    flag: '--kind <app|library>',
   });
-  const selectedOptions =
-    kind === 'app'
-      ? await prompter.multiselect({
-          message: 'Which options should the project use?',
-          choices: [{ value: 'monorepo', label: 'Monorepo', hint: 'a workspace with apps and libraries' }],
-        })
-      : [];
-  const workspace =
-    kind === 'app' ? (selectedOptions.includes('monorepo') ? await chooseAppWorkspace(prompter, projectName) : undefined) : await chooseLibraryWorkspace(prompter, projectName);
+}
+
+/**
+ * Decides whether the project is a workspace. An explicit --monorepo or --workspace answers it, as does any flag that
+ * only applies to a workspace; otherwise it is asked, defaulting to a single package.
+ */
+async function chooseIsWorkspace(prompter: Prompter, kind: ProjectKind, answers: CreateAnswers) {
+  const [flag, otherFlag, layout] = kind === 'app' ? (['monorepo', 'workspace', 'monorepo'] as const) : (['workspace', 'monorepo', 'workspace'] as const);
+  const answer = answers[flag];
+
+  if (answers[otherFlag] !== undefined) {
+    throw new Error(`--${otherFlag} is only valid with --kind ${kind === 'app' ? 'library' : 'app'}.`);
+  }
+
+  if (answer === false && hasWorkspaceAnswers(answers)) {
+    throw new Error(`--no-${flag} cannot be combined with workspace flags such as --namespace or --packages.`);
+  }
+
+  if (answer !== undefined || hasWorkspaceAnswers(answers)) {
+
+    return answer ?? true;
+  }
+
+  return (
+    (await prompter.select({
+      message: kind === 'app' ? 'How should the app be structured?' : 'How should the library be structured?',
+      choices:
+        kind === 'app'
+          ? [
+              { value: 'single', label: 'Single app' },
+              { value: layout, label: 'Monorepo', hint: 'a workspace with apps and libraries' },
+            ]
+          : [
+              { value: 'single', label: 'Single package' },
+              { value: layout, label: 'Workspace', hint: 'several packages in one repository' },
+            ],
+      initialValue: 'single',
+      flag: `--${flag} or --no-${flag}`,
+    })) === layout
+  );
+}
+
+async function chooseWorkspace(prompter: Prompter, projectName: string, kind: ProjectKind, answers: CreateAnswers) {
+  if (!(await chooseIsWorkspace(prompter, kind, answers))) {
+
+    return undefined;
+  }
+
+  return kind === 'app' ? chooseAppWorkspace(prompter, projectName, answers) : chooseLibraryWorkspace(prompter, projectName, answers);
+}
+
+async function chooseTemplate(prompter: Prompter, kind: ProjectKind, requested: string | undefined) {
   const templates = projectTemplates.filter((template) => template.kind === kind);
-  const templateName = await prompter.select({
+  const [first] = templates;
+
+  if (!first) {
+    throw new Error(`No template is available for ${kind} projects.`);
+  }
+
+  if (requested !== undefined) {
+    if (!templates.some((template) => template.name === requested)) {
+      throw new Error(`Unknown template: ${requested}. Use one of: ${templates.map((template) => template.name).join(', ')}.`);
+    }
+
+    return requested;
+  }
+
+  return prompter.select({
     message: 'Which template should be used?',
     choices: templates.map((template) => ({ value: template.name, label: template.label, hint: template.description })),
+    initialValue: first.name,
+    flag: '--template <name>',
   });
-  const packageManager = await prompter.select<PackageManagerName>({
-    message: 'Which package manager should be used?',
-    choices: packageManagers.map((name) => ({ value: name, label: name })),
-    initialValue: 'pnpm',
-  });
-  const formatter = await prompter.select({
-    message: 'Which formatter should be used?',
-    choices: [
-      { value: 'prettier', label: 'Prettier', hint: 'widely supported and editor-friendly' },
-      { value: 'biome', label: 'Biome', hint: 'fast formatter distributed as one binary' },
-    ],
-    initialValue: 'prettier',
-  });
-  const agents = await chooseAgents(prompter, [...agentNames]);
-  const shouldInitializeGit = await prompter.confirm({ message: 'Initialize Git and create the foundation commit?', initialValue: true });
+}
 
-  return { projectName, directory, kind, workspace, templateName, packageManager, formatter, agents, shouldInitializeGit };
+function validateRemoteAnswers(answers: CreateAnswers) {
+  if (answers.remoteUrl !== undefined && answers.shouldInitializeGit === false) {
+    throw new Error('--remote requires Git initialization; omit --no-git.');
+  }
+
+  if (answers.remoteUrl !== undefined && !isGitRemoteUrl(answers.remoteUrl)) {
+    throw new Error(`That is not a Git remote URL: ${answers.remoteUrl}. Use an https://, ssh://, or git@host:path URL.`);
+  }
+}
+
+/**
+ * Settles every project choice. A flag or argument always answers its question; only what is left is asked, and
+ * without a terminal or with --yes those questions take their defaults. Git is initialized unless --no-git is passed.
+ */
+async function chooseProject(options: CreateOptions): Promise<ProjectSelection> {
+  const { prompter, answers = {} } = options;
+  const argument = parseProjectArgument(options.directory);
+
+  validateRemoteAnswers(answers);
+
+  const projectName =
+    argument.name ?? (await prompter.text({ message: 'What is the package name?', defaultValue: argument.suggestedName ?? 'my-project', flag: 'a name argument: jfdevelops create <name>' })).trim();
+
+  if (!packageNameSchema.safeParse(projectName).success) {
+    throw new Error(`Invalid package name: ${projectName}`);
+  }
+
+  const directory = resolve(argument.directory ?? getDefaultDirectory(projectName));
+  const kind = await chooseKind(prompter, answers);
+  const workspace = await chooseWorkspace(prompter, projectName, kind, answers);
+  const templateName = await chooseTemplate(prompter, kind, answers.templateName);
+  const packageManager =
+    answers.packageManager ??
+    (await prompter.select<PackageManagerName>({
+      message: 'Which package manager should be used?',
+      choices: packageManagers.map((name) => ({ value: name, label: name })),
+      initialValue: 'pnpm',
+      flag: '--package-manager <name>',
+    }));
+  const formatter =
+    answers.formatter ??
+    (await prompter.select<FormatterName>({
+      message: 'Which formatter should be used?',
+      choices: [
+        { value: 'prettier', label: 'Prettier', hint: 'widely supported and editor-friendly' },
+        { value: 'biome', label: 'Biome', hint: 'fast formatter distributed as one binary' },
+      ],
+      initialValue: 'prettier',
+      flag: '--formatter <name>',
+    }));
+  const agents = answers.agents ?? (await chooseAgents(prompter, [...agentNames]));
+
+  return {
+    projectName,
+    directory,
+    kind,
+    workspace,
+    templateName,
+    packageManager,
+    formatter,
+    agents,
+    shouldInitializeGit: answers.shouldInitializeGit ?? true,
+    ...(answers.remoteUrl !== undefined ? { remoteUrl: answers.remoteUrl } : {}),
+  };
 }
 
 // An empty answer skips the remote; anything else must look like a Git remote URL.
 async function chooseRemoteUrl(prompter: Prompter) {
 
-  return askValidText(prompter, { message: 'Git remote URL (optional, press Enter to skip)', placeholder: 'git@github.com:owner/repo.git' }, (answer) => {
+  return askValidText(prompter, { message: 'Git remote URL (optional, press Enter to skip)', defaultValue: '', placeholder: 'git@github.com:owner/repo.git', flag: '--remote <url>' }, (answer) => {
     if (answer === '') {
 
       return { value: undefined };
@@ -322,9 +343,7 @@ async function createProject(options: CreateOptions): Promise<CreateStatus> {
     selection.shouldInitializeGit = false;
   }
 
-  const remoteUrl = selection.shouldInitializeGit
-    ? (options.answers ? selection.remoteUrl : await chooseRemoteUrl(prompter))
-    : undefined;
+  const remoteUrl = selection.shouldInitializeGit ? (selection.remoteUrl ?? (await chooseRemoteUrl(prompter))) : undefined;
 
   const checkout = await openSharedSkills();
 
@@ -397,11 +416,7 @@ async function createProject(options: CreateOptions): Promise<CreateStatus> {
   prompter.note(workspace ? `${layoutNote}\n\nPackages build on their own until you link them with workspace dependencies.` : layoutNote, 'Project layout');
   prompter.note(plannedChanges.join('\n'), 'Planned project');
 
-  const resolutions = await resolveConflicts(plan, prompter, options.nonInteractive?.conflicts);
-
-  if (!options.nonInteractive && !(await prompter.confirm({ message: 'Create this project?', initialValue: true }))) {
-    throw new PromptCancelledError('Declined');
-  }
+  const resolutions = await resolveConflicts(plan, prompter, options.conflicts);
 
   await mkdir(selection.directory, { recursive: true });
 
