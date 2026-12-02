@@ -1,7 +1,8 @@
 # Documentation
 
-Public pages live in `framework/node/v0/`, matching the CLI's package major.
-Start with [the overview](framework/node/v0/overview.md).
+Public pages live in `framework/node/v1/`, matching the CLI's package major.
+Start with [the overview](framework/node/v1/overview.md). Pages for 0.x releases stay
+in `framework/node/v0/`, with installs pinned to 0.11.0.
 
 Follow the `jf-docs` skill in the shared skills library. Pages have `title`,
 `description`, and `order` frontmatter. Navigation comes from page order.

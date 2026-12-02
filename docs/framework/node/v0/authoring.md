@@ -44,7 +44,7 @@ Names are lowercase kebab-case, at most 64 characters. Descriptions are 1 to 102
 Run it in the library, or in a workspace that contains it. It needs a terminal, and it does not need `jfdevelops.json`:
 
 ```sh
-npx @jfdevelops/cli create skills
+npx @jfdevelops/cli@0.11.0 create skills
 ```
 
 1. **Choose the package.** `--package <name>` matches a target by its package name. Otherwise the only named package that is not an app is used, or you choose. With none, the command fails.
@@ -54,7 +54,7 @@ npx @jfdevelops/cli create skills
 
 Running it again on a package whose skills are all registered changes nothing and repeats the publication check, so it is safe in a release checklist. The CLI never publishes; release the library with your usual process.
 
-After publishing, consumers get the skills with `npx @jfdevelops/cli init`, `jfdevelops add skill <name>`, or, for integrations, `jfdevelops add addon <name>`, and keep them current with `jfdevelops skills sync` or `jfdevelops skills update`. Shared convention skills are not authored this way; they are maintained in the `jfdevelops/skills` repository.
+After publishing, consumers get the skills with `npx @jfdevelops/cli@0.11.0 init`, `jfdevelops add skill <name>`, or, for integrations, `jfdevelops add addon <name>`, and keep them current with `jfdevelops skills sync` or `jfdevelops skills update`. Shared convention skills are not authored this way; they are maintained in the `jfdevelops/skills` repository.
 
 ## Next steps
 

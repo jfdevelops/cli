@@ -4,7 +4,7 @@ description: Adopt or install Convex, Portless, docs tooling, and TanStack or jf
 order: 55
 ---
 
-An addon is an integration recorded in `jfdevelops.json`. The skills its package publishes are offered only once the addon is enabled. Run these commands in a configured project: you need `jfdevelops.json` (run `npx @jfdevelops/cli init` first) and a terminal; see [command requirements](commands.md#command-requirements).
+An addon is an integration recorded in `jfdevelops.json`. The skills its package publishes are offered only once the addon is enabled. Run these commands in a configured project: you need `jfdevelops.json` (run `npx @jfdevelops/cli@0.11.0 init` first) and a terminal; see [command requirements](commands.md#command-requirements).
 
 In this guide you will:
 

@@ -55,7 +55,7 @@ If a shared skill is no longer on `main` and you decline its removal during a sy
 jfdevelops skills sync
 ```
 
-`skills sync` needs a configured project; run `npx @jfdevelops/cli init` first when there is no `jfdevelops.json`.
+`skills sync` needs a configured project; run `npx @jfdevelops/cli@0.11.0 init` first when there is no `jfdevelops.json`.
 
 Sync does the following:
 
@@ -93,19 +93,19 @@ Since 0.10.0, shared skill files come from `jfdevelops/skills` on `main` rather 
 1. Upgrade the project's CLI dependency, then commit the manifest and lockfile. Run `jfdevelops update`, or install the release as a development dependency:
 
    ```npm
-   npm i -D -E @jfdevelops/cli
+   npm i -D -E @jfdevelops/cli@0.11.0
    ```
 
    ```pnpm
-   pnpm add -D -E @jfdevelops/cli
+   pnpm add -D -E @jfdevelops/cli@0.11.0
    ```
 
    ```yarn
-   yarn add -D -E @jfdevelops/cli
+   yarn add -D -E @jfdevelops/cli@0.11.0
    ```
 
    ```bun
-   bun add -D --exact @jfdevelops/cli
+   bun add -D --exact @jfdevelops/cli@0.11.0
    ```
 
 2. Run `jfdevelops skills sync`.

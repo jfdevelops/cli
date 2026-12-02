@@ -4,7 +4,7 @@ description: Look up commands, options, terminal requirements, and exit codes.
 order: 40
 ---
 
-Run commands with `npx @jfdevelops/cli <command>`, or through your package manager once the CLI is a dependency of the project, for example `pnpm exec jfdevelops <command>`. The examples below write `jfdevelops <command>` for either form. `jfdevelops --help` and `jfdevelops <command> --help` list every option.
+Run commands with `npx @jfdevelops/cli@0.11.0 <command>`, or through your package manager once the CLI is a dependency of the project, for example `pnpm exec jfdevelops <command>`. The examples below write `jfdevelops <command>` for either form. `jfdevelops --help` and `jfdevelops <command> --help` list every option.
 
 | Command | What it does | Needs a terminal |
 | --- | --- | --- |
@@ -88,7 +88,7 @@ Pass `--yes` to apply the plan without prompts. The project name argument and `-
 | `-y, --yes` | | Apply without confirming |
 | `--conflicts <keep\|overwrite>` | `keep` | How to treat overwritable conflicts; applies only with `--yes` |
 
-Example: `npx @jfdevelops/cli create my-app --kind app --yes`.
+Example: `npx @jfdevelops/cli@0.11.0 create my-app --kind app --yes`.
 
 Templates:
 
@@ -148,7 +148,7 @@ It needs a terminal and npm on `PATH`, and it does not need `jfdevelops.json`. S
 
 ## `init [directory]`
 
-Detects the project, confirms target types and integrations, lets you choose skills and the coding agents that load them, previews every change with conflicts, applies it after confirmation, and records the setup. It also adds development dependencies the root manifest does not have: `@jfdevelops/cli` at the running version, and `@jfdevelops/skills` at its latest release. Both are saved as exact versions. A later `update` (for `@jfdevelops/cli` and `@jfdevelops/skills`) or `skills update` (for `@jfdevelops/skills`) keeps a plain `x.y.z` version exact when it upgrades; any other specifier gets your package manager's default range. The CLI the project already has installed performs the `@jfdevelops/cli` upgrade, so upgrading from a release without this behavior saves a range; run that first upgrade as `npx @jfdevelops/cli@latest update` to keep the pin. Shared skill files still come from `main`, not from the installed package.
+Detects the project, confirms target types and integrations, lets you choose skills and the coding agents that load them, previews every change with conflicts, applies it after confirmation, and records the setup. It also adds development dependencies the root manifest does not have: `@jfdevelops/cli` at the running version, and `@jfdevelops/skills` at its latest release. Both are saved as exact versions. A later `update` (for `@jfdevelops/cli` and `@jfdevelops/skills`) or `skills update` (for `@jfdevelops/skills`) keeps a plain `x.y.z` version exact when it upgrades; any other specifier gets your package manager's default range. The CLI the project already has installed performs the `@jfdevelops/cli` upgrade, so upgrading from a release without this behavior saves a range; run that first upgrade as `npx @jfdevelops/cli@0.11.0 update` to keep the pin. Shared skill files still come from `main`, not from the installed package.
 
 ### Non-interactive flags
 
@@ -205,7 +205,7 @@ When a `package.json` script has the same name as a generated one but runs a dif
 
 A merged script can fail, conflict, or run the same work twice, so `update` warns when you merge and you should review it before committing. A script that already ends with `&& <generated command>` from an earlier merge is not asked about again. These answers decide the new `package.json`, which then goes through the normal file review. Upgrading the CLI rewrites the root `package.json`, and `skills update` rewrites the manifests whose packages it upgrades, so those files usually appear there as locally edited even if you did not change them. Choose to overwrite them to apply your script answers; keeping a file discards the script answers and tooling changes for it.
 
-Pass `--scripts keep`, `--scripts replace`, or `--scripts merge` to apply that choice to every conflict without asking; `update` still needs a terminal for its other reviews. The flag is read by the CLI the project has installed, so a project whose CLI predates the flag rejects it. For that first upgrade, run `update` without the flag and answer the questions, or run `npx @jfdevelops/cli@latest update --scripts <choice>`.
+Pass `--scripts keep`, `--scripts replace`, or `--scripts merge` to apply that choice to every conflict without asking; `update` still needs a terminal for its other reviews. The flag is read by the CLI the project has installed, so a project whose CLI predates the flag rejects it. For that first upgrade, run `update` without the flag and answer the questions, or run `npx @jfdevelops/cli@0.11.0 update --scripts <choice>`.
 
 In each workspace app and library the CLI generated, Vite+ tasks named `build`, `typecheck`, and `test` in the package's generated `vite.config.ts` replace scripts of the same names. For each such script the package has, `update` asks whether to remove it, recommending removal because a script beside a task of the same name can clash with it. With `--scripts`, `replace` removes these scripts, while `keep` and `merge` keep them. The workspace root has no task configuration, so its scripts go only through the questions above.
 
