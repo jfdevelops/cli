@@ -120,7 +120,7 @@ async function adoptProject({
     // Flags answer a question outright; without them, a terminal asks and --yes takes the defaults.
     const addons =
       answers.addons !== undefined || !prompter.isInteractive
-        ? resolveIntegrations(integrations, project.config?.addons ?? [], answers.addons, prompter)
+        ? resolveIntegrations(integrations, project.config?.addons ?? [], answers.addons, prompter, Boolean(project.config))
         : await confirmIntegrations(integrations, project.config?.addons ?? [], prompter);
     const discoveredCatalog = await buildSkillCatalogWithSharedSkills(project.root, scopes, checkout);
     const catalog = filterAddonSkills(discoveredCatalog, integrations, addons);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SkillCatalog } from '../../skills/catalog.js';
 import { createScriptedPrompter } from '../../testing/prompter.js';
-import { confirmIntegrations, filterAddonSkills } from './integrations.js';
+import { confirmIntegrations, filterAddonSkills, resolveIntegrations } from './integrations.js';
 
 function createSkill(name: string, packageName: string) {
 
@@ -30,6 +30,29 @@ describe('filterAddonSkills', () => {
       'convex-workflows',
       'build-forms',
     ]);
+  });
+});
+
+describe('resolveIntegrations', () => {
+  const integrations = [
+    { name: 'convex', package: 'convex', scopes: ['.'] },
+    { name: 'portless', package: 'portless', scopes: ['.'] },
+  ];
+  const convex = { name: 'convex', options: { custom: true } };
+  const portless = { name: 'portless', options: {} };
+  const { prompter } = createScriptedPrompter(() => 'cancel');
+
+  it('adopts every detected integration in a new project', () => {
+    expect(resolveIntegrations(integrations, [], undefined, prompter, false)).toEqual([{ name: 'convex', options: {} }, portless]);
+  });
+
+  it('keeps only the recorded integrations in a configured project', () => {
+    expect(resolveIntegrations(integrations, [convex], undefined, prompter, true)).toEqual([convex]);
+    expect(resolveIntegrations(integrations, [], undefined, prompter, true)).toEqual([]);
+  });
+
+  it('adopts the named integrations in a configured project', () => {
+    expect(resolveIntegrations(integrations, [convex], ['convex', 'portless'], prompter, true)).toEqual([convex, portless]);
   });
 });
 

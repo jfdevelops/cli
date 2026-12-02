@@ -84,7 +84,7 @@ async function refreshProject(options: UpdateOptions): Promise<SkillsSyncStatus>
     return skillStatus;
   }
 
-  // Re-detect integrations and add newly required skills, keeping the recorded agents, targets, and skill choices.
+  // Add newly required skills, keeping the recorded integrations, agents, targets, and skill choices.
   const initStatus = await runInit({
     directory,
     version,

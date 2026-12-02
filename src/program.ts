@@ -157,7 +157,7 @@ function addInitFlags(command: Command) {
     command
       .option('--package-manager <name>', 'package manager when it cannot be detected')
       .option('--agents <list>', 'comma-separated coding agents (default: the recorded agents, or all)')
-      .option('--addons <list>', 'comma-separated detected integrations to adopt (default: all detected)')
+      .option('--addons <list>', 'comma-separated detected integrations to adopt (default: the recorded ones, or all detected in a new project)')
       .option('--skills <list>', 'comma-separated skills to enable, as name or package:name (default: the enabled skills, or all available)')
       .option('--targets <list>', 'comma-separated path=app or path=library kinds, overriding detection'),
   );

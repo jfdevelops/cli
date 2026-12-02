@@ -24,12 +24,17 @@ function adoptIntegrations(integrations: DetectedIntegration[], existing: Projec
 }
 
 /**
- * Resolves integrations without prompting. Omitting selectedNames adopts every detected integration
- * and keeps recorded addons that are no longer detected.
+ * Resolves integrations without prompting. Omitting selectedNames adopts every detected integration in a new
+ * project. A configured project keeps exactly its recorded addons, so a declined integration stays declined.
  */
-export function resolveIntegrations(integrations: DetectedIntegration[], existing: ProjectConfig['addons'], selectedNames: string[] | undefined, prompter: Prompter) {
+export function resolveIntegrations(integrations: DetectedIntegration[], existing: ProjectConfig['addons'], selectedNames: string[] | undefined, prompter: Prompter, isConfigured: boolean) {
   if (integrations.length === 0) {
     prompter.info('No supported integrations detected.');
+
+    return existing;
+  }
+
+  if (selectedNames === undefined && isConfigured) {
 
     return existing;
   }
