@@ -16,7 +16,7 @@ type InitConfigOptions = {
   agents: AgentName[];
   formatter?: string;
   selectedSkills: CatalogSkill[];
-  missingSourceSkills: ProjectConfig['skills'];
+  keptSkills: ProjectConfig['skills'];
   managedFiles: ManagedFile[];
 };
 
@@ -31,9 +31,9 @@ export function createInitConfig(options: InitConfigOptions): z.input<typeof pro
   const existingSkills = new Map((existing?.skills ?? []).map((skill) => [skill.name, skill]));
   const selectedNames = new Set(options.selectedSkills.map((skill) => skill.name));
   const ownerNames = new Set(managedFiles.flatMap((file) => (file.owner.type === 'skill' ? [file.owner.name] : [])));
-  const missingSourceNames = new Set(options.missingSourceSkills.map((skill) => skill.name));
+  const keptNames = new Set(options.keptSkills.map((skill) => skill.name));
   const retainedSkills = (existing?.skills ?? []).filter(
-    (skill) => !selectedNames.has(skill.name) && (ownerNames.has(skill.name) || missingSourceNames.has(skill.name)),
+    (skill) => !selectedNames.has(skill.name) && (ownerNames.has(skill.name) || keptNames.has(skill.name)),
   );
   const selectedSkills = options.selectedSkills.map((skill) => ({
     name: skill.name,

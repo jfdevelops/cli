@@ -26,6 +26,28 @@ export function findMissingSourceSkills(catalog: SkillCatalog, enabledSkills: En
   return enabledSkills.filter((enabled) => !catalog.skills.some((skill) => skill.name === enabled.name && skill.source.package === enabled.source.package));
 }
 
+// The recorded version of an enabled skill, or the only installed one; undefined leaves the choice between versions open.
+function findEnabledSource(candidates: CatalogSkill[], enabledSkills: EnabledSkill[]) {
+  const matches = candidates.filter((skill) => isEnabled(skill, enabledSkills));
+  const recorded = matches.find((skill) => enabledSkills.some((enabled) => enabled.name === skill.name && enabled.source.version === skill.source.version));
+
+  return recorded ?? (matches.length === 1 ? matches[0] : undefined);
+}
+
+// Enabled skills whose recorded version is gone while several others are installed; only a person or a flag can pick one.
+export function findUnresolvedVersionSkills(catalog: SkillCatalog, enabledSkills: EnabledSkill[]) {
+
+  return enabledSkills.filter((enabled) => {
+    const candidates = catalog.skills.filter((skill) => skill.name === enabled.name);
+
+    return (
+      !candidates.some((skill) => skill.required) &&
+      candidates.some((skill) => isEnabled(skill, enabledSkills)) &&
+      !findEnabledSource(candidates, enabledSkills)
+    );
+  });
+}
+
 // The shortest request that picks this skill among the candidates: package:name, or package@version:name when versions differ.
 function describeRequest(skill: CatalogSkill, candidates: CatalogSkill[]) {
   const hasOtherVersions = candidates.some((other) => other !== skill && other.source.package === skill.source.package);
@@ -69,7 +91,7 @@ function findSkillByRequest(catalog: SkillCatalog, request: string) {
 
 /**
  * Resolves skills without asking. Omitting requests keeps the enabled skills of an already configured project, so a
- * rerun never adds skills it was not asked for, and installs every catalog skill in a new one; for a name provided by
+ * rerun never adds skills it was not asked for or switches their version, and installs every catalog skill in a new one; for a name provided by
  * more than one package, an already-enabled source is kept, otherwise the skill must be named as package:name.
  */
 export function resolveSkills(catalog: SkillCatalog, enabledSkills: EnabledSkill[], requests: string[] | undefined, prompter: Prompter, isConfigured = false) {
@@ -82,9 +104,13 @@ export function resolveSkills(catalog: SkillCatalog, enabledSkills: EnabledSkill
   }
 
   if (requests === undefined && isConfigured) {
-    for (const skill of catalog.skills.filter((entry) => !entry.required && isEnabled(entry, enabledSkills))) {
-      if (![...selected.values()].some((chosen) => chosen.name === skill.name)) {
-        selected.set(getSkillKey(skill), skill);
+    const requiredNames = new Set(required.map((skill) => skill.name));
+
+    for (const enabled of enabledSkills.filter((skill) => !requiredNames.has(skill.name))) {
+      const source = findEnabledSource(catalog.skills.filter((skill) => skill.name === enabled.name), enabledSkills);
+
+      if (source) {
+        selected.set(getSkillKey(source), source);
       }
     }
 
@@ -166,7 +192,7 @@ export async function selectSkills(catalog: SkillCatalog, enabledSkills: Enabled
     if (candidates.length === 0) {
       continue;
     }
-    const enabledCandidate = candidates.find((skill) => isEnabled(skill, enabledSkills));
+    const enabledCandidate = findEnabledSource(candidates, enabledSkills) ?? candidates.find((skill) => isEnabled(skill, enabledSkills));
     const key = await prompter.select({
       message: `${conflict.name} is provided by more than one package or version. Which should be installed?`,
       choices: [

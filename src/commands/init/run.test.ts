@@ -301,6 +301,37 @@ describe('runInit', () => {
     expect((await readProjectConfig(projectRoot))?.skills.find((skill) => skill.name === 'build-forms')?.source.version).toBe('2.0.0');
   });
 
+  it('keeps the recorded version when several are installed, and leaves the skill alone when it is gone', async () => {
+    const projectRoot = await createProject({
+      'package.json': { name: 'monorepo', private: true, packageManager: 'pnpm@10.28.1', devDependencies: { '@acme/forms': '1.0.0' } },
+      'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+      'packages/ui/package.json': { name: '@acme/ui', version: '1.0.0', exports: './index.js', devDependencies: { '@acme/forms': '2.0.0' } },
+      ...createSkillPackage('node_modules/@acme/forms', { name: '@acme/forms', version: '1.0.0', skills: ['build-forms'] }),
+      ...createSkillPackage('packages/ui/node_modules/@acme/forms', { name: '@acme/forms', version: '2.0.0', skills: ['build-forms'] }),
+    });
+    const { prompter, transcript } = createScriptedPrompter(() => 'cancel');
+    const options = { directory: projectRoot, version: '0.1.0', prompter: answerWithDefaults(prompter) };
+
+    async function readRecordedVersion() {
+
+      return (await readProjectConfig(projectRoot))?.skills.find((skill) => skill.name === 'build-forms')?.source.version;
+    }
+
+    await expect(runTestInit({ ...options, answers: { skills: ['@acme/forms@2.0.0:build-forms'] } })).resolves.toBe('complete');
+    await expect(runTestInit(options)).resolves.toBe('unchanged');
+    expect(await readRecordedVersion()).toBe('2.0.0');
+
+    const manifestPath = join(projectRoot, 'packages/ui/node_modules/@acme/forms/package.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as object;
+
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, version: '3.0.0' }));
+    await expect(runTestInit(options)).resolves.not.toBe('failed');
+    expect(await readRecordedVersion()).toBe('2.0.0');
+    expect(existsSync(join(projectRoot, '.agents/skills/build-forms/SKILL.md'))).toBe(true);
+    expect(await readText(projectRoot, 'AGENTS.md')).toContain('.agents/skills/build-forms/SKILL.md');
+    expect(transcript.some((line) => line.startsWith('warn: build-forms is enabled from @acme/forms@2.0.0'))).toBe(true);
+  });
+
   it('keeps the recorded skills and agents when rerun by defaults', async () => {
     const projectRoot = await createProject(createProjectFiles());
 

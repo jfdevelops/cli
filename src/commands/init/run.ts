@@ -12,6 +12,7 @@ import { PromptCancelledError, type Prompter } from '../../prompts/prompter.js';
 import { agentNames, detectAgents, type AgentName } from '../../skills/agents.js';
 import type { SkillCatalog } from '../../skills/catalog.js';
 import { createSkillInstallFiles } from '../../skills/files.js';
+import { describeEnabledSkills } from '../../skills/listing.js';
 import {
   buildSkillCatalogWithSharedSkills,
   openSharedSkillsFromMain,
@@ -22,7 +23,7 @@ import { chooseAgents } from '../agents.js';
 import { renderPlanTree, reportApplyResult, resolveConflicts } from '../review.js';
 import { createInitConfig } from './config.js';
 import { confirmIntegrations, filterAddonSkills, resolveIntegrations } from './integrations.js';
-import { findMissingSourceSkills, resolveSkills, selectSkills } from './skills.js';
+import { findMissingSourceSkills, findUnresolvedVersionSkills, resolveSkills, selectSkills } from './skills.js';
 import { chooseTargets } from './targets.js';
 
 /** Answers given as flags. Each one that is set is used as is; the rest are asked, or take their defaults. */
@@ -136,6 +137,13 @@ async function adoptProject({
       prompter.warn(`${skill.name} is enabled but ${skill.source.package} is not installed; its files are left as they are.`);
     }
 
+    // A run that cannot ask never picks between versions, so these keep their files and record.
+    const unresolvedSkills = answers.skills === undefined && !prompter.isInteractive ? findUnresolvedVersionSkills(catalog, enabledSkills) : [];
+
+    for (const skill of unresolvedSkills) {
+      prompter.warn(`${skill.name} is enabled from ${skill.source.package}@${skill.source.version}, but only other versions are installed; its files are left as they are. Run jfdevelops skills sync in a terminal to choose one.`);
+    }
+
     const selectedSkills =
       answers.skills !== undefined || !prompter.isInteractive
         ? resolveSkills(catalog, enabledSkills, answers.skills, prompter, Boolean(project.config))
@@ -146,8 +154,9 @@ async function adoptProject({
       (prompter.isInteractive
         ? await chooseAgents(prompter, project.config?.agents ?? (detectedAgents.length > 0 ? detectedAgents : [...agentNames]))
         : (project.config?.agents ?? [...agentNames]));
-    const missingSourceNames = new Set(missingSourceSkills.map((skill) => skill.name));
-    const ownerNames = new Set([...selectedSkills, ...enabledSkills].map((skill) => skill.name).filter((name) => !missingSourceNames.has(name)));
+    const keptSkills = [...missingSourceSkills, ...unresolvedSkills];
+    const keptNames = new Set(keptSkills.map((skill) => skill.name));
+    const ownerNames = new Set([...selectedSkills, ...enabledSkills].map((skill) => skill.name).filter((name) => !keptNames.has(name)));
     const files = (await Promise.all(selectedSkills.map((skill) => createSkillInstallFiles(skill, agents)))).flat();
     const plan = await createChangePlan({
       projectRoot: project.root,
@@ -157,13 +166,14 @@ async function adoptProject({
         [
           ...selectedSkills,
           ...missingSourceSkills.map((skill) => ({ name: skill.name, description: `${skill.source.package} is not installed` })),
+          ...describeEnabledSkills(unresolvedSkills, catalog.skills),
         ],
         project.agentFiles,
         agents,
       ),
       owners: [...ownerNames].map((name) => ({ type: 'skill' as const, name })),
     });
-    const configOptions = { existing: project.config, version, name: project.name, packageManager, targets, addons, agents, selectedSkills, missingSourceSkills };
+    const configOptions = { existing: project.config, version, name: project.name, packageManager, targets, addons, agents, selectedSkills, keptSkills };
     const plannedConfig = parseProjectConfig(createInitConfig({ ...configOptions, managedFiles: plan.managedFiles }));
     const isConfigChanged = JSON.stringify(plannedConfig) !== JSON.stringify(project.config);
     const dependencies = [
