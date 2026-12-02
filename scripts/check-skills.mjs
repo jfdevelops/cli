@@ -63,9 +63,18 @@ for (const skill of config.skills) {
     }
   }
 
-  const instructions = await readFile(resolve(root, 'AGENTS.md'), 'utf8');
+}
 
-  assert(instructions.includes(`.agents/skills/${skill.name}/SKILL.md`));
+// AGENTS.md links the entry skills; the rest, such as the jf-docs stages, are linked from an entry skill.
+const instructions = await readFile(resolve(root, 'AGENTS.md'), 'utf8');
+const entryNames = required.filter((name) => instructions.includes(`.agents/skills/${name}/SKILL.md`));
+const entryDocuments = await Promise.all(entryNames.map((name) => readFile(resolve(root, '.agents/skills', name, 'SKILL.md'), 'utf8')));
+
+for (const name of required.filter((candidate) => !entryNames.includes(candidate))) {
+  assert(
+    entryDocuments.some((document) => document.includes(`../${name}/SKILL.md`)),
+    `${name} is linked from neither AGENTS.md nor an entry skill`,
+  );
 }
 
 for (const directory of ['.agents/skills', '.claude/skills', '.cursor/skills', '.github/skills']) {
