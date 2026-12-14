@@ -1,5 +1,11 @@
 # @jfdevelops/cli
 
+## 1.1.0
+
+### Minor Changes
+
+- 4f4fc61: Scaffold Changesets versioning, npm publishing, and GitHub releases for single libraries and library workspaces, with release authentication instructions.
+
 ## 1.0.0
 
 ### Major Changes
