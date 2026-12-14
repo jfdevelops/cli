@@ -1,4 +1,6 @@
 import type { DesiredFile } from '../../plan/create.js';
+import type { PackageManagerName } from '../../detect/package-manager.js';
+import { createReleaseFiles, getReleaseManifest } from './release.js';
 
 export type ProjectKind = 'app' | 'library';
 export type FormatterName = 'prettier' | 'biome';
@@ -173,7 +175,7 @@ export function createCommonFiles(projectName: string, template: ProjectTemplate
 
   return [
     { path: '.gitignore', owner: projectOwner, content: 'dist/\nnode_modules/\n' },
-    { path: 'README.md', owner: projectOwner, content: `# ${projectName}\n\nGenerated from the ${template.label} template with @jfdevelops/cli.\n` },
+    { path: 'README.md', owner: projectOwner, content: `# ${projectName}\n\nGenerated from the ${template.label} template with @jfdevelops/cli.\n${template.kind === 'library' ? '\nSee [release setup](.changeset/README.md) for versioning, publishing, and GitHub authentication.\n' : ''}` },
   ];
 }
 
@@ -253,21 +255,25 @@ function createAppFiles(projectName: string, template: ProjectTemplate, cliVersi
   ];
 }
 
-function createLibraryFiles(projectName: string, template: ProjectTemplate, cliVersion: string, formatter: FormatterName): DesiredFile[] {
+function createLibraryFiles(projectName: string, template: ProjectTemplate, cliVersion: string, formatter: FormatterName, packageManager: PackageManagerName, packageManagerVersion: string): DesiredFile[] {
   const formatting = getFormattingManifest(formatter);
+  const release = getReleaseManifest(packageManager);
   const manifest = {
     name: projectName,
     version: '0.0.0',
     type: 'module',
+    packageManager: `${packageManager}@${packageManagerVersion}`,
     files: ['dist'],
+    publishConfig: { access: 'public', provenance: true },
     exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
-    scripts: { build: 'tsc', prepack: 'tsc', ...formatting.scripts },
-    devDependencies: { '@jfdevelops/cli': cliVersion, typescript: typescriptVersion, ...formatting.devDependencies },
+    scripts: { build: 'tsc', prepack: 'tsc', ...formatting.scripts, ...release.scripts },
+    devDependencies: { '@jfdevelops/cli': cliVersion, typescript: typescriptVersion, ...formatting.devDependencies, ...release.devDependencies },
   };
 
   return [
     ...createCommonFiles(projectName, template),
     ...createFormattingFiles(formatter),
+    ...createReleaseFiles(packageManager, packageManagerVersion, formatter),
     createJsonFile('package.json', manifest),
     createJsonFile('tsconfig.json', libraryCompiler),
     { path: 'src/index.ts', owner: projectOwner, content: libraryEntry },
@@ -285,6 +291,7 @@ export function createWorkspacePackageFiles(packageName: string, { isPrivate = f
     version: '0.0.0',
     type: 'module',
     files: ['dist'],
+    ...(isPrivate ? {} : { publishConfig: { access: 'public', provenance: true } }),
     exports: { '.': { types: './dist/index.d.mts', import: './dist/index.mjs' }, './package.json': './package.json' },
     scripts: { ...(hasBuildScript ? { build: 'vp run package-build' } : {}), prepack: 'vp pack' },
     devDependencies: { typescript: typescriptVersion, 'vite-plus': vitePlusVersion },
@@ -323,7 +330,7 @@ export function createWorkspaceAppFiles(packageName: string): PackageFile[] {
   ];
 }
 
-export function createTemplateFiles(projectName: string, templateName: string, cliVersion = '0.1.0', formatter: FormatterName = 'prettier') {
+export function createTemplateFiles(projectName: string, templateName: string, cliVersion = '0.1.0', formatter: FormatterName = 'prettier', packageManager: PackageManagerName = 'pnpm', packageManagerVersion = '10.28.1') {
   const template = projectTemplates.find((candidate) => candidate.name === templateName);
 
   if (!template) {
@@ -332,5 +339,5 @@ export function createTemplateFiles(projectName: string, templateName: string, c
 
   return template.kind === 'app'
     ? createAppFiles(projectName, template, cliVersion, formatter)
-    : createLibraryFiles(projectName, template, cliVersion, formatter);
+    : createLibraryFiles(projectName, template, cliVersion, formatter, packageManager, packageManagerVersion);
 }

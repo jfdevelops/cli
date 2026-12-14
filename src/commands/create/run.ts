@@ -360,7 +360,7 @@ async function createProject(options: CreateOptions): Promise<CreateStatus> {
         packageManagerVersion: await readVersion(selection.packageManager),
         layout: workspace,
       })
-    : createTemplateFiles(selection.projectName, selection.templateName, version, selection.formatter);
+    : createTemplateFiles(selection.projectName, selection.templateName, version, selection.formatter, selection.packageManager, selection.kind === 'library' ? await readVersion(selection.packageManager) : undefined);
   const skillFiles = (await Promise.all(selectedSkills.map((skill) => createSkillInstallFiles(skill, selection.agents)))).flat();
   const owners = [
     { type: 'project' as const },

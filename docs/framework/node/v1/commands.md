@@ -164,6 +164,14 @@ Workspaces also get `.github/workflows/ci.yml`. It installs Vite+, Node.js, and 
 
 Choosing a library asks **How should the library be structured?** with **Single package** (the default) or **Workspace**. A workspace is a private workspace root with only a libraries directory. You are asked for the namespace (default `@<project name>`, so `acme` gives `@acme/core`), the libraries directory (default `packages`), and the packages the workspace starts with, in one comma-separated answer (default `core`; at least one is required). Libraries in a library workspace are publishable, and each is recorded as a library target in `jfdevelops.json`.
 
+### Library releases
+
+Single libraries and library workspaces include `@changesets/cli`, `.changeset/config.json`, release setup instructions in `.changeset/README.md`, and `.github/workflows/release.yml`. The root scripts are `changeset` to record a change, `version-packages` to consume changesets and update versions and changelogs, and `release` to build and publish to npm. Publishable packages use public access and npm provenance. App templates and their private libraries do not include release automation.
+
+Run your package manager's `run changeset` command for each change to a publishable package, select the bump and release summary, and commit the generated file with your change. Commit the lockfile and push to a GitHub repository whose default branch is `main`. Allow GitHub Actions to create pull requests, and add an `NPM_TOKEN` secret with package publishing access, or configure npm trusted publishing for `release.yml`. Add a `RELEASE_TOKEN` secret with Contents and Pull requests write permissions to let version PRs trigger CI; without it, the workflow uses GitHub's built-in token and those PRs may need a manual CI run. See the generated `.changeset/README.md` for setup details.
+
+On pushes to `main`, the workflow checks formatting (plus types and tests in workspaces) and opens or updates a version PR. Merging that PR builds and publishes the packages and creates GitHub releases using changelog notes. Changesets uses `v<version>` tags for a single package and `package-name@version` tags in workspaces; private packages are excluded. The workflow can also run manually. `update` adds this tooling to existing single libraries and library-only workspaces with recorded templates and a supported formatter, subject to the usual file and script conflict handling.
+
 ## `create skills`
 
 | Option | Answers | Default |
