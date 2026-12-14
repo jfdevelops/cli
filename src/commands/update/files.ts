@@ -30,7 +30,10 @@ export async function createProjectUpdateFiles(
   const single = generatedTargets.find((target) => target.path === '.');
 
   if (single?.template) {
-    files = createTemplateFiles(config.project.name, single.template, version, formatter);
+    const recordedVersion = rootManifest?.packageManager?.match(new RegExp(`^${config.project.packageManager}@([0-9]+\\.[0-9]+\\.[0-9]+\\S*)$`))?.[1];
+    const packageManagerVersion = single.kind === 'library' ? recordedVersion ?? await readVersion(config.project.packageManager) : undefined;
+
+    files = createTemplateFiles(config.project.name, single.template, version, formatter, config.project.packageManager, packageManagerVersion);
   } else if (generatedTargets.length > 0) {
     const packages = await Promise.all(generatedTargets.map(async (target) => ({
       name: (await readPackageManifest(join(root, target.path)))?.name ?? target.path.split('/').at(-1) ?? target.path,
@@ -57,7 +60,10 @@ export async function createProjectUpdateFiles(
     });
   }
 
-  const tooling = files.filter((file) => (!/(^|\/)(src|test)\//.test(file.path) || !existsSync(join(root, file.path))) && !/(^|\/)(README\.md|\.gitignore|pnpm-workspace\.yaml)$/.test(file.path));
+  const tooling = files.filter((file) => (
+    (!/(^|\/)(src|test)\//.test(file.path) || !existsSync(join(root, file.path))) &&
+    (!/(^|\/)(README\.md|\.gitignore|pnpm-workspace\.yaml)$/.test(file.path) || (file.path === '.changeset/README.md' && !existsSync(join(root, file.path))))
+  ));
 
   // Sequential, so script conflicts are asked about one manifest at a time.
   const updated: DesiredFile[] = [];
@@ -90,6 +96,7 @@ export async function createProjectUpdateFiles(
       ...(current?.name ? { name: current.name } : {}),
       ...(current?.version ? { version: current.version } : {}),
       ...(current?.private !== undefined ? { private: current.private } : {}),
+      ...(current?.publishConfig !== undefined ? { publishConfig: current.publishConfig } : {}),
       ...(current?.workspaces ? { workspaces: current.workspaces } : {}),
       scripts: { ...retainedScripts, ...(await resolveScripts(file.path, scripts, generated.scripts ?? {}, resolveScriptConflict, taskNames)) },
       devDependencies: { ...current?.devDependencies, ...developmentDependencies },

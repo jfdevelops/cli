@@ -137,6 +137,19 @@ try {
       await readFile(join(directory, '.github/workflows/ci.yml'), 'utf8');
     }
 
+    if (combination.kind === 'library') {
+      await readFile(join(directory, '.github/workflows/release.yml'), 'utf8');
+
+      const packageDirectory = combination.libraries ? join(directory, 'packages', combination.libraries[0]) : directory;
+      const packagePath = join(packageDirectory, 'package.json');
+      const libraryManifest = JSON.parse(await readFile(packagePath, 'utf8'));
+
+      await writeFile(join(directory, '.changeset/smoke.md'), `---\n${JSON.stringify(libraryManifest.name)}: minor\n---\n\nVerify generated library versioning.\n`);
+      await runCommand(combination.packageManager, ['run', 'version-packages'], { cwd: directory });
+      assert.equal(JSON.parse(await readFile(packagePath, 'utf8')).version, '0.1.0');
+      assert.match(await readFile(join(packageDirectory, 'CHANGELOG.md'), 'utf8'), /Verify generated library versioning/);
+    }
+
     if (combination.shouldInitializeGit) {
       const subject = await runCommand('git', ['log', '--format=%s'], { cwd: directory, captureOutput: true });
       const branch = await runCommand('git', ['branch', '--show-current'], { cwd: directory, captureOutput: true });

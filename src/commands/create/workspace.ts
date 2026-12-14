@@ -1,6 +1,7 @@
 import type { PackageManagerName } from '../../detect/package-manager.js';
 import type { DesiredFile } from '../../plan/create.js';
 import { createCiFiles } from './ci.js';
+import { createReleaseFiles, getReleaseManifest } from './release.js';
 import {
   createFormattingFiles,
   createJsonFile,
@@ -75,6 +76,8 @@ export function createWorkspaceTargets(layout: WorkspaceLayout, appTemplateName:
 function createRootFiles({ projectName, version, formatter, packageManager, packageManagerVersion, layout }: WorkspaceFileOptions): DesiredFile[] {
   const formatting = getFormattingManifest(formatter);
   const patterns = getWorkspacePatterns(layout);
+  const canPublish = layout.apps.length === 0 && layout.libraries.length > 0;
+  const release = canPublish ? getReleaseManifest(packageManager) : { scripts: {}, devDependencies: {} };
   const manifest = {
     name: projectName,
     private: true,
@@ -82,8 +85,8 @@ function createRootFiles({ projectName, version, formatter, packageManager, pack
     type: 'module',
     packageManager: `${packageManager}@${packageManagerVersion}`,
     ...(packageManager === 'pnpm' ? {} : { workspaces: patterns }),
-    scripts: { build: 'vp run -r build', typecheck: 'vp run -r typecheck', test: 'vp run -r test', ...formatting.scripts },
-    devDependencies: { '@jfdevelops/cli': version, typescript: typescriptVersion, 'vite-plus': vitePlusVersion, ...formatting.devDependencies },
+    scripts: { build: 'vp run -r build', typecheck: 'vp run -r typecheck', test: 'vp run -r test', ...formatting.scripts, ...release.scripts },
+    devDependencies: { '@jfdevelops/cli': version, typescript: typescriptVersion, 'vite-plus': vitePlusVersion, ...formatting.devDependencies, ...release.devDependencies },
   };
   const packageList = [...layout.apps, ...layout.libraries].map((workspacePackage) => `- \`${workspacePackage.directory}\`: ${workspacePackage.name}`).join('\n');
 
@@ -92,11 +95,12 @@ function createRootFiles({ projectName, version, formatter, packageManager, pack
     {
       path: 'README.md',
       owner: projectOwner,
-      content: `# ${projectName}\n\nWorkspace generated with @jfdevelops/cli.\n\n${packageList}\n\nPackages build on their own until you link them with workspace dependencies.\n\nCI checks only the packages a change affects and the packages that depend on them.\n`,
+      content: `# ${projectName}\n\nWorkspace generated with @jfdevelops/cli.\n\n${packageList}\n\nPackages build on their own until you link them with workspace dependencies.\n\nCI checks only the packages a change affects and the packages that depend on them.\n${canPublish ? '\nSee [release setup](.changeset/README.md) for versioning, publishing, and GitHub authentication.\n' : ''}`,
     },
     ...createFormattingFiles(formatter),
     createJsonFile('package.json', manifest),
     ...createCiFiles(),
+    ...(canPublish ? createReleaseFiles(packageManager, packageManagerVersion, formatter, true) : []),
     ...(packageManager === 'pnpm'
       ? [{ path: 'pnpm-workspace.yaml', owner: projectOwner, content: `packages:\n${patterns.map((pattern) => `  - ${pattern}`).join('\n')}\n` }]
       : []),

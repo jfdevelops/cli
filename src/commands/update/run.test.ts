@@ -185,6 +185,31 @@ writeFileSync('handoff.json', JSON.stringify(process.argv.slice(2)));
 });
 
 describe('createProjectUpdateFiles', () => {
+  it('adds release tooling to an existing library and preserves its identity and source', async () => {
+    const { root, config } = await createProject({
+      'package.json': { name: '@acme/core', version: '2.3.4', packageManager: 'yarn@4.5.2', scripts: { build: 'custom-build' }, publishConfig: { registry: 'https://registry.example.com', access: 'restricted', provenance: false } },
+      'src/index.ts': 'export const existing = true;\n',
+      'README.md': '# Keep my documentation\n',
+    });
+    const files = await createProjectUpdateFiles(root, {
+      ...config,
+      project: { name: '@acme/core', packageManager: 'yarn' },
+      formatter: 'prettier',
+      targets: [{ path: '.', kind: 'library', template: 'typescript-library', options: {} }],
+    }, '1.1.0', async () => { throw new Error('Use the recorded package manager version'); }, async () => 'keep');
+    const manifest = JSON.parse(String(files.find((file) => file.path === 'package.json')?.content));
+
+    expect(manifest).toMatchObject({
+      name: '@acme/core', version: '2.3.4', packageManager: 'yarn@4.5.2',
+      publishConfig: { registry: 'https://registry.example.com', access: 'restricted', provenance: false },
+      scripts: { build: 'custom-build', changeset: 'changeset', release: 'yarn run build && changeset publish' },
+      devDependencies: { '@changesets/cli': '^3.0.3' },
+    });
+    expect(files.map((file) => file.path)).toEqual(expect.arrayContaining(['.changeset/config.json', '.changeset/README.md', '.github/workflows/release.yml']));
+    expect(files.some((file) => file.path === 'src/index.ts' || file.path === 'README.md')).toBe(false);
+    expect(files.find((file) => file.path === '.github/workflows/release.yml')?.content).toContain('yarn install --immutable');
+  });
+
   it('preserves adopted project tooling when no template is recorded', async () => {
     const { root, config } = await createProject();
 
